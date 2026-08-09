@@ -10,7 +10,38 @@ import { useOutletContext } from "react-router-dom";
 import WebcamCapture from "../components/WebcamCapture";
 import { kioskScan } from "../api";
 
-const SCAN_INTERVAL_MS = 4000;
+// Burst capture: instead of one frame per scan, grab a few frames a
+// short delay apart. A person walking past is much more likely to
+// produce a blurry/awkward frame than someone standing still -- the
+// backend scores all of them and only runs the expensive liveness/
+// recognition pipeline on the best one.
+const BURST_FRAME_COUNT = 3;
+const BURST_FRAME_DELAY_MS = 120;
+
+// Motion detection: sample small, cheap low-res frames from the video
+// several times a second and compare consecutive frames. A scan only
+// fires when the frame actually changed enough to suggest someone
+// entered, instead of polling blindly on a fixed clock regardless of
+// whether anyone's there.
+
+const MOTION_SAMPLE_WIDTH = 64;
+const MOTION_SAMPLE_HEIGHT = 48;
+// Old — remove:
+// const MOTION_THRESHOLD = 18;
+
+// New — per-pixel threshold for "this pixel changed", and what fraction
+// of the sampled frame needs to change before we call it motion. Much
+// more sensitive to someone entering from an edge than a single
+// whole-frame average, which dilutes localized movement.
+const PIXEL_DIFF_THRESHOLD = 25;
+const MOTION_FRACTION_THRESHOLD = 0.015; // 1.5% of sampled pixels changed
+const MOTION_CHECK_INTERVAL_MS = 150; // slightly faster polling too
+const MOTION_SCAN_COOLDOWN_MS = 1500; // minimum gap between motion-triggered scans
+
+// Even with motion detection, run an occasional scan anyway as a safety
+// net -- e.g. if someone was already standing still in frame before the
+// motion loop started, pure frame-differencing would never trigger.
+const FALLBACK_SCAN_INTERVAL_MS = 8000;
 
 const RESULT_LABELS = {
   check_in: (result) =>
@@ -72,14 +103,27 @@ function Kiosk() {
   const { selectedCamera } = useOutletContext();
 
   const cameraRef = useRef(null);
-  const timeoutRef = useRef(null);
   const requestRunningRef = useRef(false);
+
+  const fallbackTimeoutRef = useRef(null);
+  const motionTimeoutRef = useRef(null);
+  const motionCanvasRef = useRef(null);
+  const previousFrameRef = useRef(null);
+  const lastScanAtRef = useRef(0);
+
+  // Holds the latest scanFrame function so the motion-detection loop
+  // (which runs on its own timer) always calls the current version,
+  // not a stale closure from an earlier render.
+  const scanFrameRef = useRef(null);
 
   const [cameraReady, setCameraReady] =
     useState(false);
 
   const [facesDetected, setFacesDetected] =
     useState(0);
+
+  const [motionActive, setMotionActive] =
+    useState(false);
 
   const [events, setEvents] = useState([]);
   const [error, setError] = useState("");
@@ -90,6 +134,7 @@ function Kiosk() {
     const hiddenResults = new Set([
       "cooldown",
       "too_soon",
+      "too_blurry",
     ]);
 
     const meaningfulResults = results.filter(
@@ -146,60 +191,58 @@ function Kiosk() {
     []
   );
 
+  // --- Scan execution (burst capture + backend call) ---
   useEffect(() => {
     if (!cameraReady || !selectedCamera) {
+      scanFrameRef.current = null;
       return undefined;
     }
 
     let cancelled = false;
 
-    const scheduleNextScan = (
-      delay = SCAN_INTERVAL_MS
-    ) => {
-      if (cancelled) {
-        return;
+    const captureBurst = async () => {
+      const images = [];
+
+      for (let i = 0; i < BURST_FRAME_COUNT; i++) {
+        const shot = cameraRef.current?.capture();
+
+        if (shot) {
+          images.push(shot);
+        }
+
+        if (i < BURST_FRAME_COUNT - 1) {
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, BURST_FRAME_DELAY_MS)
+          );
+        }
       }
 
-      timeoutRef.current = window.setTimeout(
-        scanFrame,
-        delay
-      );
+      return images;
     };
 
     const scanFrame = async () => {
-      if (
-        cancelled ||
-        requestRunningRef.current
-      ) {
-        scheduleNextScan();
+      if (cancelled || requestRunningRef.current) {
         return;
       }
 
-      if (
-        document.visibilityState !== "visible"
-      ) {
-        scheduleNextScan();
+      if (document.visibilityState !== "visible") {
         return;
       }
 
-      const image =
-        cameraRef.current?.capture();
-
-      if (!image) {
-        scheduleNextScan(1000);
-        return;
-      }
-
-      requestRunningRef.current = true;
+      requestRunningRef.current = true; // set BEFORE capturing, closes the race window
 
       try {
+        const images = await captureBurst();
+
+        if (cancelled || images.length === 0) {
+          return;
+        }
+
+        lastScanAtRef.current = Date.now();
+
         const response = await kioskScan({
-          image,
-
-          // main gate in or main gate out
+          images,
           camera: selectedCamera.name,
-
-          // in or out
           direction: selectedCamera.direction,
         });
 
@@ -208,11 +251,7 @@ function Kiosk() {
         }
 
         setError("");
-
-        setFacesDetected(
-          response.faces_detected ?? 0
-        );
-
+        setFacesDetected(response.faces_detected ?? 0);
         setLastScanTime(new Date());
 
         if (Array.isArray(response.results)) {
@@ -223,10 +262,7 @@ function Kiosk() {
           return;
         }
 
-        console.error(
-          "Kiosk scan failed:",
-          requestError
-        );
+        console.error("Kiosk scan failed:", requestError);
 
         const message =
           requestError.response?.data?.detail ||
@@ -237,31 +273,131 @@ function Kiosk() {
         setError(message);
       } finally {
         requestRunningRef.current = false;
-
-        if (!cancelled) {
-          scheduleNextScan();
-        }
       }
     };
 
-    // Start a new scan shortly after switching cameras.
-    scheduleNextScan(700);
+    scanFrameRef.current = scanFrame;
 
     return () => {
       cancelled = true;
-      requestRunningRef.current = false;
+      scanFrameRef.current = null;
+    };
+  }, [cameraReady, selectedCamera, addEvents]);
 
-      if (timeoutRef.current) {
-        window.clearTimeout(
-          timeoutRef.current
-        );
+  // --- Fallback heartbeat: scan periodically regardless of motion, as
+  // a safety net for someone already standing still in frame ---
+  useEffect(() => {
+    if (!cameraReady || !selectedCamera) {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) {
+        return;
+      }
+
+      scanFrameRef.current?.();
+
+      fallbackTimeoutRef.current = window.setTimeout(
+        tick,
+        FALLBACK_SCAN_INTERVAL_MS
+      );
+    };
+
+    fallbackTimeoutRef.current = window.setTimeout(
+      tick,
+      FALLBACK_SCAN_INTERVAL_MS
+    );
+
+    return () => {
+      cancelled = true;
+      if (fallbackTimeoutRef.current) {
+        window.clearTimeout(fallbackTimeoutRef.current);
       }
     };
-  }, [
-    cameraReady,
-    selectedCamera,
-    addEvents,
-  ]);
+  }, [cameraReady, selectedCamera]);
+
+  // --- Motion detection: sample small frames, diff against the
+  // previous one, trigger an immediate scan when motion crosses the
+  // threshold (subject to its own short cooldown) ---
+  useEffect(() => {
+    if (!cameraReady || !selectedCamera) {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    if (!motionCanvasRef.current) {
+      motionCanvasRef.current = document.createElement("canvas");
+    }
+
+    const canvas = motionCanvasRef.current;
+    canvas.width = MOTION_SAMPLE_WIDTH;
+    canvas.height = MOTION_SAMPLE_HEIGHT;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    previousFrameRef.current = null;
+
+    const checkMotion = () => {
+      if (cancelled) {
+        return;
+      }
+
+      const video = cameraRef.current?.getVideoElement?.();
+
+      if (video && video.readyState >= 2) {
+        ctx.drawImage(video, 0, 0, MOTION_SAMPLE_WIDTH, MOTION_SAMPLE_HEIGHT);
+        const frame = ctx.getImageData(
+          0, 0, MOTION_SAMPLE_WIDTH, MOTION_SAMPLE_HEIGHT
+        ).data;
+
+        const prev = previousFrameRef.current;
+
+        if (prev) {
+          let changedPixels = 0;
+          const pixelCount = frame.length / 4;
+
+          for (let i = 0; i < frame.length; i += 4) {
+            const currLum = (frame[i] + frame[i + 1] + frame[i + 2]) / 3;
+            const prevLum = (prev[i] + prev[i + 1] + prev[i + 2]) / 3;
+            if (Math.abs(currLum - prevLum) > PIXEL_DIFF_THRESHOLD) {
+              changedPixels++;
+            }
+          }
+
+          const changedFraction = changedPixels / pixelCount;
+          const detected = changedFraction > MOTION_FRACTION_THRESHOLD;
+          setMotionActive(detected);
+
+          const now = Date.now();
+          const cooledDown =
+            now - lastScanAtRef.current > MOTION_SCAN_COOLDOWN_MS;
+
+          if (detected && cooledDown && !requestRunningRef.current) {
+            scanFrameRef.current?.();
+          }
+        }
+
+        previousFrameRef.current = frame;
+      }
+
+      motionTimeoutRef.current = window.setTimeout(
+        checkMotion,
+        MOTION_CHECK_INTERVAL_MS
+      );
+    };
+
+    checkMotion();
+
+    return () => {
+      cancelled = true;
+      if (motionTimeoutRef.current) {
+        window.clearTimeout(motionTimeoutRef.current);
+      }
+    };
+  }, [cameraReady, selectedCamera]);
 
   return (
     <div className="checkin-layout">
@@ -277,27 +413,26 @@ function Kiosk() {
         <div className="kiosk-status-card">
           <p>
             Camera:{" "}
-            <strong>
-              {selectedCamera.name}
-            </strong>
+            <strong>{selectedCamera.name}</strong>
           </p>
 
           <p>
             Action:{" "}
             <strong>
-              {selectedCamera.direction === "in"
-                ? "Check In"
-                : "Check Out"}
+              {selectedCamera.direction === "in" ? "Check In" : "Check Out"}
             </strong>
           </p>
 
           <p>
             Status:{" "}
             <strong>
-              {cameraReady
-                ? "Watching continuously"
-                : "Waiting for camera"}
+              {cameraReady ? "Watching continuously" : "Waiting for camera"}
             </strong>
+          </p>
+
+          <p>
+            Motion:{" "}
+            <strong>{motionActive ? "Detected" : "None"}</strong>
           </p>
 
           <p>
@@ -308,9 +443,7 @@ function Kiosk() {
           {lastScanTime && (
             <p>
               Last scan:{" "}
-              <strong>
-                {lastScanTime.toLocaleTimeString()}
-              </strong>
+              <strong>{lastScanTime.toLocaleTimeString()}</strong>
             </p>
           )}
         </div>
@@ -322,10 +455,8 @@ function Kiosk() {
         )}
 
         <p className="hint">
-          When main gate in is selected,
-          recognized employees are checked in.
-          When main gate out is selected,
-          recognized employees are checked out.
+          When main gate in is selected, recognized employees are checked in.
+          When main gate out is selected, recognized employees are checked out.
         </p>
       </section>
 
@@ -345,23 +476,14 @@ function Kiosk() {
         </div>
 
         {events.length === 0 && (
-          <p className="hint">
-            No attendance events detected yet.
-          </p>
+          <p className="hint">No attendance events detected yet.</p>
         )}
 
         {events.map((event) => (
-          <div
-            key={event.id}
-            className={`alert ${event.tone}`}
-          >
-            <span
-              className="hint"
-              style={{ marginRight: 8 }}
-            >
+          <div key={event.id} className={`alert ${event.tone}`}>
+            <span className="hint" style={{ marginRight: 8 }}>
               {event.time}
             </span>
-
             {event.text}
           </div>
         ))}

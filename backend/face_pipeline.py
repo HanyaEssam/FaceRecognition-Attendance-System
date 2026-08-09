@@ -70,6 +70,35 @@ def landmark_geometry(face_row):
 
     return {"eye_dist": eye_dist, "mouth_dist": mouth_dist, "ratio": ratio, "nose_asym": nose_asym}
 
+def face_sharpness(frame, face_row):
+    """
+    Laplacian variance on the face crop -- a cheap, standard blur proxy.
+    ...
+    """
+    x, y, w, h = face_row[:4].astype(int)
+    x, y = max(x, 0), max(y, 0)
+    crop = frame[y:y + h, x:x + w]
+    if crop.size == 0:
+        return 0.0
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def face_quality_score(frame, face_row):
+    """
+    Combines sharpness and face prominence into a single quality score
+    for ONE detected face in ONE frame. Used to compare the SAME
+    physical person's face across multiple burst frames and pick their
+    individually sharpest occurrence -- rather than picking one frame
+    that's best for the "group" as a whole, which can starve a smaller
+    or blurrier person's face while favoring someone else visible in
+    that same shot.
+    """
+    frame_area = frame.shape[0] * frame.shape[1]
+    sharpness = face_sharpness(frame, face_row)
+    w, h = face_row[2], face_row[3]
+    prominence = (w * h) / frame_area if frame_area > 0 else 0
+    return sharpness * (0.5 + prominence)
 
 def check_head_turn_challenge(face_row_a, face_row_b, min_ratio_delta=0.02, min_box_shift_fraction=0.03):
     """

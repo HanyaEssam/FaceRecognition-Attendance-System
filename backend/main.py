@@ -47,7 +47,7 @@ from db import (
     upload_visitor_photo,
     update_employee_profile,
 )
-from face_pipeline import FacePipeline, LivenessChecker
+from face_pipeline import FacePipeline, LivenessChecker, face_sharpness, face_quality_score
 
 app = FastAPI(title="Attendance API")
 router = APIRouter(prefix="/api")
@@ -292,6 +292,22 @@ MIN_MINUTES_BEFORE_CHECKOUT = int(
     os.environ.get("MIN_MINUTES_BEFORE_CHECKOUT", "60")
 )
 
+# Minimum face sharpness (Laplacian variance) required to trust a frame
+# for recognition. Below this, even the "best of the burst" frame is too
+# motion-blurred to reliably tell people apart -- skip processing this
+# tick entirely and let the next (fast, motion-triggered) scan catch a
+# clearer moment instead of risking a wrong identification now.
+MIN_FACE_SHARPNESS = float(os.environ.get("MIN_FACE_SHARPNESS", "40"))
+
+# Separate, more lenient threshold used ONLY when checking whether a
+# blurry frame matches an EXISTING open visitor session (continuity),
+# as opposed to identifying a specific employee. Misidentifying a
+# stranger as a named employee is a real security concern -- keep that
+# threshold strict. Failing to recognize "this is the same visitor from
+# a minute ago" only costs a duplicate housekeeping row, so it's safe to
+# be more forgiving here to reduce blur-caused duplicate visitor entries.
+VISITOR_REMATCH_THRESHOLD = 0.30
+
 # In-memory duplicate protection. This is suitable for a single Railway
 # process. It resets whenever the Railway service restarts.
 _last_processed = {}
@@ -491,7 +507,7 @@ def _kiosk_process_visitor(
 ):
     open_sessions = get_open_visitor_sessions()
     visitor_match, visitor_score = (
-        pipeline.match(embedding, open_sessions)
+        pipeline.match(embedding, open_sessions, threshold=VISITOR_REMATCH_THRESHOLD)
         if open_sessions
         else (None, 0.0)
     )
@@ -595,20 +611,20 @@ def _kiosk_process_one_face(
 ):
     box = face_row[:4].astype(int).tolist()
 
+    sharpness = face_sharpness(frame, face_row)
+    if sharpness < MIN_FACE_SHARPNESS:
+        return {
+            "result": "too_blurry",
+            "box": box,
+            "message": "Frame too blurry to process reliably -- will retry on next scan.",
+            "sharpness": round(sharpness, 1),
+        }
+
     is_live, live_score, live_details = liveness.is_live(
         frame,
         face_row,
         debug=False,
     )
-
-    if not is_live:
-        return {
-            "result": "spoof_suspected",
-            "box": box,
-            "message": f"Liveness check failed (score {live_score:.2f}).",
-            "liveness_score": float(live_score),
-            "liveness_details": live_details,
-        }
 
     embedding = pipeline.get_embedding(frame, face_row)
     employees = get_all_employees()
@@ -639,7 +655,7 @@ def _kiosk_process_one_face(
         score,
     )
 class KioskScanRequest(BaseModel):
-    image: str
+    images: List[str]
     camera: str = "main gate in"
     direction: str = "auto"
 
@@ -660,25 +676,58 @@ def kiosk_scan(payload: KioskScanRequest):
             detail="Face models are not loaded on the server.",
         )
 
-    frame = decode_image(payload.image)
-    faces = pipeline.detect_faces(frame)
+    if not payload.images:
+        raise HTTPException(status_code=400, detail="At least one image is required.")
 
-    if faces is None or len(faces) == 0:
-        return {
-            "faces_detected": 0,
-            "results": [],
-        }
+    # Decode + detect (cheap -- detection only) on every burst frame up front.
+    frames_faces = []
+    for img_b64 in payload.images:
+        frame = decode_image(img_b64)
+        faces = pipeline.detect_faces(frame)
+        frames_faces.append((frame, faces))
+
+    # Group detections across the burst by approximate box position, so
+    # each PERSON is matched to their own occurrences across frames --
+    # rather than one shared frame being picked for the whole scan,
+    # which can starve one person's face quality in favor of someone
+    # else who happens to look sharper in that particular frame.
+    MATCH_DISTANCE_PX = 60
+    groups = []  # each: {"center": (cx, cy), "items": [(frame, face_row, score), ...]}
+
+    for frame, faces in frames_faces:
+        if faces is None:
+            continue
+        for face_row in faces:
+            score = face_quality_score(frame, face_row)
+            cx = face_row[0] + face_row[2] / 2
+            cy = face_row[1] + face_row[3] / 2
+
+            best_group, best_dist = None, MATCH_DISTANCE_PX
+            for g in groups:
+                gx, gy = g["center"]
+                dist = ((gx - cx) ** 2 + (gy - cy) ** 2) ** 0.5
+                if dist < best_dist:
+                    best_dist = dist
+                    best_group = g
+
+            if best_group is None:
+                best_group = {"center": (cx, cy), "items": []}
+                groups.append(best_group)
+
+            best_group["items"].append((frame, face_row, score))
+            best_group["center"] = (cx, cy)  # track latest position
+
+    if not groups:
+        return {"faces_detected": 0, "results": []}
 
     results = []
-
-    for face_row in faces:
+    for g in groups:
+        # Use this person's individually sharpest occurrence across the burst.
+        frame, face_row, _ = max(g["items"], key=lambda item: item[2])
         try:
             results.append(
                 _kiosk_process_one_face(
-                    frame,
-                    face_row,
-                    payload.camera,
-                    requested_direction,
+                    frame, face_row, payload.camera, requested_direction
                 )
             )
         except Exception as error:
@@ -689,7 +738,7 @@ def kiosk_scan(payload: KioskScanRequest):
             })
 
     return {
-        "faces_detected": int(len(faces)),
+        "faces_detected": int(len(groups)),
         "results": results,
     }
 

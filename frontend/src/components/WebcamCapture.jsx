@@ -182,6 +182,11 @@ const WebcamCapture = forwardRef(function WebcamCapture(
           setReady(false);
         }
       },
+
+      getVideoElement() {
+        return videoRef.current;
+      },
+      
     }),
     [ready, width, height, quality]
   );
