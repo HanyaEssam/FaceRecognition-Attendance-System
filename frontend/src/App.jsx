@@ -5,6 +5,7 @@ import Dashboard from "./pages/Dashboard";
 import CheckInOut from "./pages/CheckInOut";
 import Kiosk from "./pages/kiosk";
 import Employees from "./pages/Employees";
+import EmployeeProfile from "./pages/EmployeeProfile";
 import AddEmployee from "./pages/AddEmployee";
 import Visitors from "./pages/Visitors";
 import AttendanceLog from "./pages/AttendanceLog";
@@ -30,6 +31,11 @@ function App() {
           <Route
             path="employees"
             element={<Employees />}
+          />
+
+          <Route
+            path="employees/:employeeId"
+            element={<EmployeeProfile />}
           />
 
           <Route
