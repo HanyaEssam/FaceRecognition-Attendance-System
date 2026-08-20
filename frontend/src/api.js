@@ -18,6 +18,9 @@ const api = axios.create({
 export const getEmployees = () =>
   api.get("/employees").then((response) => response.data);
 
+export const getEmployee = (id) =>
+  api.get(`/employees/${id}`).then((response) => response.data);
+
 export const createEmployee = (payload) =>
   api.post("/employees", payload).then((response) => response.data);
 
@@ -30,6 +33,25 @@ export const deleteEmployee = (id) =>
   api
     .delete(`/employees/${id}`)
     .then((response) => response.data);
+
+export const getEmployeeAttendance = (id, params = {}) =>
+  api.get(`/employees/${id}/attendance`, { params }).then((response) => response.data);
+
+export const getEmployeeInsights = (id, params = {}) =>
+  api.get(`/employees/${id}/attendance/insights`, { params }).then((response) => response.data);
+
+export const getEmployeeAttendanceAudit = (id) =>
+  api.get(`/employees/${id}/attendance/audit`).then((response) => response.data);
+
+export const correctEmployeeAttendance = (employeeId, attendanceId, payload) =>
+  api.put(`/employees/${employeeId}/attendance/${attendanceId}`, payload).then((response) => response.data);
+
+export const employeeAttendanceExportUrl = (id, format, params = {}) => {
+  const query = new URLSearchParams(
+    Object.entries(params).filter(([, value]) => value)
+  ).toString();
+  return `${API_BASE_URL}/employees/${id}/attendance/export/${format}${query ? `?${query}` : ""}`;
+};
 
 export const checkIn = (payload) =>
   api

@@ -78,7 +78,7 @@ Place all three `.onnx` files in `backend/models/`.
 
 - **Dashboard** — total employees, attended/absent today, visitors this month, on-time/late %, most-attending employees & by work hours (bar charts via Recharts), attendance by department
 - **Check In/Out** — live webcam capture, liveness check, face match, mask flag, auto-logs check-in/check-out
-- **Employees** — search/filter, per-employee profile (National ID, Job Title, Gender, Religion, Marital Status, Birth Date, Address, Status — editable now, designed for future HR-system sync by Employee ID), delete with confirmation
+- **Employees** — searchable employee list with dedicated, bookmarkable profile pages. Profiles include editable personal/schedule details, notes, attendance KPIs, daily/weekly/monthly charts, calendar heatmap, employee-scoped exports, exception flags, and audited manual attendance corrections
 - **Add Employee** — 3-photo capture enrollment via browser webcam
 - **Visitors** — anyone detected who isn't a recognized employee is logged here instead of erroring out
 - **Attendance Log** — date range filter, search/department/status filters, CSV/XLSX export, print
@@ -89,6 +89,7 @@ Place all three `.onnx` files in `backend/models/`.
 - Mask detection is a heuristic, not a trained classifier.
 - SQLite is fine for this POC scale, not for production scale.
 - Employee profile fields sync manually for now, not yet wired to a real HR system.
+- Historical absence is calculated from each employee's hire/termination dates and configured working weekdays. Public holidays and leave are intentionally not included.
 - Deleting an employee deletes their attendance history too — no undo.
 
 ## Project structure
@@ -112,6 +113,7 @@ frontend/
 │       ├── Dashboard.jsx
 │       ├── CheckInOut.jsx
 │       ├── Employees.jsx
+│       ├── EmployeeProfile.jsx
 │       ├── AddEmployee.jsx
 │       ├── Visitors.jsx
 │       ├── AttendanceLog.jsx

@@ -30,6 +30,7 @@ import base64
 import io
 import os
 
+from datetime import date, datetime
 from typing import List, Optional
 
 import cv2
@@ -63,10 +64,15 @@ load_dotenv()
 
 from db import (
     add_employee,
+    correct_attendance,
     delete_employee,
     get_all_employees,
     get_attendance_df,
     get_daily_hours_summary,
+    get_employee,
+    get_employee_attendance_df,
+    get_employee_audit,
+    get_employee_insights,
     get_today_summary,
     get_visitor_count_today,
     get_visitors_df,
@@ -277,6 +283,10 @@ class EmployeeCreate(BaseModel):
     marital_status: Optional[str] = None
     birth_date: Optional[str] = None
     address: Optional[str] = None
+    hire_date: Optional[str] = None
+    termination_date: Optional[str] = None
+    working_days: Optional[str] = "0,1,2,3,4"
+    notes: Optional[str] = None
 
 
 class EmployeeProfileUpdate(BaseModel):
@@ -296,6 +306,18 @@ class EmployeeProfileUpdate(BaseModel):
     address: Optional[str] = None
 
     employee_status: Optional[str] = None
+    hire_date: Optional[str] = None
+    termination_date: Optional[str] = None
+    working_days: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class AttendanceCorrection(BaseModel):
+
+    date: Optional[str] = None
+    check_in: Optional[str] = None
+    check_out: Optional[str] = None
+    status: Optional[str] = None
 
 
 class KioskScanRequest(BaseModel):
@@ -334,6 +356,330 @@ def list_employees():
 
         for employee in employees
     ]
+
+
+def _employee_or_404(
+    employee_id: int,
+):
+
+    employee = get_employee(
+        employee_id
+    )
+
+    if employee is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Employee not found.",
+        )
+
+    return employee
+
+
+def _validated_period(
+    start_date: Optional[str],
+    end_date: Optional[str],
+):
+
+    today = date.today()
+    default_start = today.replace(day=1)
+
+    try:
+
+        start = (
+            date.fromisoformat(start_date)
+            if start_date
+            else default_start
+        )
+
+        end = (
+            date.fromisoformat(end_date)
+            if end_date
+            else today
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Dates must use YYYY-MM-DD format.",
+        ) from error
+
+    end = min(end, today)
+
+    if start > end:
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "start_date must be on or before "
+                "end_date."
+            ),
+        )
+
+    if (end - start).days > 1095:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Date range cannot exceed three years.",
+        )
+
+    return start.isoformat(), end.isoformat()
+
+
+@router.get(
+    "/employees/{employee_id}/attendance/export/{file_format}"
+)
+def export_employee_attendance(
+    employee_id: int,
+    file_format: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+):
+
+    employee = _employee_or_404(
+        employee_id
+    )
+
+    start, end = _validated_period(
+        start_date,
+        end_date,
+    )
+
+    df = get_employee_attendance_df(
+        employee_id,
+        start,
+        end,
+    )
+
+    safe_name = "".join(
+        character if character.isalnum() else "_"
+        for character in employee["name"]
+    ).strip("_")
+
+    if file_format == "csv":
+
+        buffer = io.StringIO()
+        df.to_csv(buffer, index=False)
+
+        return StreamingResponse(
+            iter([buffer.getvalue()]),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{safe_name}_attendance.csv"'
+                )
+            },
+        )
+
+    if file_format == "xlsx":
+
+        buffer = io.BytesIO()
+
+        with pd.ExcelWriter(
+            buffer,
+            engine="openpyxl",
+        ) as writer:
+
+            df.to_excel(
+                writer,
+                index=False,
+                sheet_name="Attendance",
+            )
+
+        buffer.seek(0)
+
+        return StreamingResponse(
+            buffer,
+            media_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            ),
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{safe_name}_attendance.xlsx"'
+                )
+            },
+        )
+
+    raise HTTPException(
+        status_code=400,
+        detail="Format must be csv or xlsx.",
+    )
+
+
+@router.get(
+    "/employees/{employee_id}/attendance/insights"
+)
+def employee_attendance_insights(
+    employee_id: int,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+):
+
+    _employee_or_404(employee_id)
+
+    start, end = _validated_period(
+        start_date,
+        end_date,
+    )
+
+    return get_employee_insights(
+        employee_id,
+        start,
+        end,
+    )
+
+
+@router.get(
+    "/employees/{employee_id}/attendance/audit"
+)
+def employee_attendance_audit(
+    employee_id: int,
+):
+
+    _employee_or_404(employee_id)
+
+    return get_employee_audit(
+        employee_id
+    )
+
+
+@router.put(
+    "/employees/{employee_id}/attendance/{attendance_id}"
+)
+def edit_attendance(
+    employee_id: int,
+    attendance_id: int,
+    payload: AttendanceCorrection,
+):
+
+    _employee_or_404(employee_id)
+
+    fields = {
+        key: getattr(payload, key)
+        for key in payload.model_fields_set
+    }
+
+    if not fields:
+
+        raise HTTPException(
+            status_code=400,
+            detail="No correction fields supplied.",
+        )
+
+    if fields.get("date"):
+
+        try:
+            date.fromisoformat(fields["date"])
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400,
+                detail="Date must use YYYY-MM-DD format.",
+            ) from error
+
+    for key in ("check_in", "check_out"):
+
+        if fields.get(key):
+
+            try:
+                datetime.strptime(fields[key], "%H:%M:%S")
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{key} must use HH:MM:SS format.",
+                ) from error
+
+    if fields.get("status") not in {
+        None,
+        "on_time",
+        "late",
+        "returned",
+    }:
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "status must be on_time, late, "
+                "or returned."
+            ),
+        )
+
+    if (
+        fields.get("check_in")
+        and fields.get("check_out")
+        and fields["check_out"] < fields["check_in"]
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail="check_out cannot be earlier than check_in.",
+        )
+
+    updated = correct_attendance(
+        attendance_id,
+        employee_id,
+        **fields,
+    )
+
+    if updated is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Attendance session not found.",
+        )
+
+    return updated
+
+
+@router.get(
+    "/employees/{employee_id}/attendance"
+)
+def employee_attendance(
+    employee_id: int,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+):
+
+    _employee_or_404(employee_id)
+
+    start, end = _validated_period(
+        start_date,
+        end_date,
+    )
+
+    df = get_employee_attendance_df(
+        employee_id,
+        start,
+        end,
+    )
+
+    df = df.astype(object).where(
+        df.notnull(),
+        None,
+    )
+
+    return df.to_dict(
+        orient="records"
+    )
+
+
+@router.get(
+    "/employees/{employee_id}"
+)
+def employee_detail(
+    employee_id: int,
+):
+
+    employee = _employee_or_404(
+        employee_id
+    )
+
+    return {
+        key: value
+        for key, value in employee.items()
+        if key != "embedding"
+    }
 
 
 # ============================================================
@@ -470,6 +816,14 @@ def create_employee(
         birth_date=payload.birth_date,
 
         address=payload.address,
+
+        hire_date=payload.hire_date,
+
+        termination_date=payload.termination_date,
+
+        working_days=payload.working_days,
+
+        notes=payload.notes,
     )
 
 
@@ -495,14 +849,13 @@ def edit_employee(
     payload: EmployeeProfileUpdate,
 ):
 
+    _employee_or_404(employee_id)
+
     fields = {
 
-        key: value
+        key: getattr(payload, key)
 
-        for key, value
-        in payload.model_dump().items()
-
-        if value is not None
+        for key in payload.model_fields_set
     }
 
 
@@ -513,6 +866,123 @@ def edit_employee(
             detail=(
                 "No fields were provided "
                 "to update."
+            ),
+        )
+
+
+    if (
+        "name" in fields
+        and not (fields["name"] or "").strip()
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail="Employee name cannot be empty.",
+        )
+
+
+    if (
+        "employee_status" in fields
+        and fields["employee_status"]
+        not in {"whitelist", "blacklist"}
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "employee_status must be whitelist "
+                "or blacklist."
+            ),
+        )
+
+
+    if "working_days" in fields:
+
+        try:
+
+            days = [
+                int(day)
+                for day in (
+                    fields["working_days"] or ""
+                ).split(",")
+                if day != ""
+            ]
+
+        except ValueError as error:
+
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "working_days must contain weekday "
+                    "numbers 0 through 6."
+                ),
+            ) from error
+
+        if (
+            not days
+            or any(day < 0 or day > 6 for day in days)
+        ):
+
+            raise HTTPException(
+                status_code=400,
+                detail="Select at least one valid working day.",
+            )
+
+
+    for key in (
+        "hire_date",
+        "termination_date",
+        "birth_date",
+    ):
+
+        if fields.get(key):
+
+            try:
+                date.fromisoformat(fields[key])
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{key} must use YYYY-MM-DD format.",
+                ) from error
+
+
+    for key in (
+        "shift_start",
+        "shift_end",
+    ):
+
+        if fields.get(key):
+
+            try:
+                datetime.strptime(fields[key], "%H:%M")
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{key} must use HH:MM format.",
+                ) from error
+
+
+    current = _employee_or_404(employee_id)
+    hire_date = fields.get(
+        "hire_date",
+        current.get("hire_date"),
+    )
+    termination_date = fields.get(
+        "termination_date",
+        current.get("termination_date"),
+    )
+
+    if (
+        hire_date
+        and termination_date
+        and termination_date < hire_date
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "termination_date cannot be earlier "
+                "than hire_date."
             ),
         )
 
@@ -540,6 +1010,8 @@ def edit_employee(
 def remove_employee(
     employee_id: int,
 ):
+
+    _employee_or_404(employee_id)
 
     delete_employee(
         employee_id

@@ -13,13 +13,14 @@ connection pays a full TCP + TLS handshake, which adds up fast when a
 single check-in request can trigger 3-4 separate queries. Pooling reuses
 already-open connections instead.
 """
+import json
 import os
 import psycopg2
 import psycopg2.pool
 import numpy as np
 import pandas as pd
 from sqlalchemy import create_engine
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from supabase import create_client
 
 DATABASE_URL = os.environ.get(
@@ -102,9 +103,29 @@ def init_db():
         "birth_date": "TEXT",
         "address": "TEXT",
         "employee_status": "TEXT DEFAULT 'whitelist'",
+        "hire_date": "TEXT",
+        "termination_date": "TEXT",
+        "working_days": "TEXT DEFAULT '0,1,2,3,4'",
+        "notes": "TEXT",
     }
     for col, coltype in extra_emp_cols.items():
         c.execute(f"ALTER TABLE employees ADD COLUMN IF NOT EXISTS {col} {coltype}")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS attendance_audit (
+            id SERIAL PRIMARY KEY,
+            attendance_id INTEGER,
+            employee_id INTEGER NOT NULL REFERENCES employees(id),
+            action TEXT NOT NULL,
+            old_values TEXT,
+            new_values TEXT,
+            changed_at TEXT NOT NULL
+        )
+    """)
+    c.execute("""
+        UPDATE employees
+        SET hire_date = COALESCE(NULLIF(SUBSTRING(enrolled_at FROM 1 FOR 10), ''), CURRENT_DATE::TEXT)
+        WHERE hire_date IS NULL
+    """)
     conn.commit()
 
     c.close()
@@ -114,17 +135,20 @@ def init_db():
 def add_employee(name, department, embedding, shift_start="09:00", shift_end="17:00",
                   national_id=None, job_title=None, gender=None, religion=None,
                   marital_status=None, birth_date=None, address=None,
-                  employee_status="whitelist"):
+                  employee_status="whitelist", hire_date=None,
+                  termination_date=None, working_days="0,1,2,3,4", notes=None):
     conn = get_conn()
     c = conn.cursor()
     c.execute(
         "INSERT INTO employees (name, department, shift_start, shift_end, embedding, enrolled_at, "
-        "national_id, job_title, gender, religion, marital_status, birth_date, address, employee_status) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "national_id, job_title, gender, religion, marital_status, birth_date, address, employee_status, "
+        "hire_date, termination_date, working_days, notes) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (name, department, shift_start, shift_end,
          psycopg2.Binary(np.asarray(embedding, dtype=np.float32).tobytes()),
          datetime.now().isoformat(),
-         national_id, job_title, gender, religion, marital_status, birth_date, address, employee_status)
+         national_id, job_title, gender, religion, marital_status, birth_date, address, employee_status,
+         hire_date or date.today().isoformat(), termination_date, working_days, notes)
     )
     conn.commit()
     c.close()
@@ -133,7 +157,8 @@ def add_employee(name, department, embedding, shift_start="09:00", shift_end="17
 
 def update_employee_profile(employee_id, **fields):
     allowed = {"name", "department", "shift_start", "shift_end", "national_id", "job_title",
-               "gender", "religion", "marital_status", "birth_date", "address", "employee_status"}
+               "gender", "religion", "marital_status", "birth_date", "address", "employee_status",
+               "hire_date", "termination_date", "working_days", "notes"}
     updates = {k: v for k, v in fields.items() if k in allowed}
     if not updates:
         return
@@ -151,7 +176,8 @@ def get_all_employees():
     c = conn.cursor()
     c.execute("""SELECT id, name, department, shift_start, shift_end, embedding,
                         national_id, job_title, gender, religion, marital_status,
-                        birth_date, address, employee_status
+                        birth_date, address, employee_status, hire_date, termination_date,
+                        working_days, notes
                  FROM employees""")
     rows = c.fetchall()
     c.close()
@@ -164,9 +190,92 @@ def get_all_employees():
             "shift_start": r[3], "shift_end": r[4], "embedding": emb,
             "national_id": r[6], "job_title": r[7], "gender": r[8],
             "religion": r[9], "marital_status": r[10], "birth_date": r[11],
-            "address": r[12], "employee_status": r[13],
+            "address": r[12], "employee_status": r[13], "hire_date": r[14],
+            "termination_date": r[15], "working_days": r[16] or "0,1,2,3,4",
+            "notes": r[17],
         })
     return employees
+
+
+def get_employee(employee_id):
+    """Return one employee, including the embedding for internal matching callers."""
+    return next((employee for employee in get_all_employees() if employee["id"] == employee_id), None)
+
+
+def get_employee_attendance_df(employee_id, start_date=None, end_date=None):
+    df = get_attendance_df()
+    if df.empty:
+        return df
+    df = df[df["employee_id"] == employee_id]
+    if start_date:
+        df = df[df["date"] >= start_date]
+    if end_date:
+        df = df[df["date"] <= end_date]
+    return df
+
+
+def get_employee_audit(employee_id):
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        "SELECT id, attendance_id, action, old_values, new_values, changed_at "
+        "FROM attendance_audit WHERE employee_id=%s ORDER BY id DESC LIMIT 100",
+        (employee_id,),
+    )
+    rows = c.fetchall()
+    c.close()
+    release_conn(conn)
+    return [
+        {
+            "id": row[0], "attendance_id": row[1], "action": row[2],
+            "old_values": json.loads(row[3]) if row[3] else None,
+            "new_values": json.loads(row[4]) if row[4] else None,
+            "changed_at": row[5],
+        }
+        for row in rows
+    ]
+
+
+def correct_attendance(attendance_id, employee_id, **fields):
+    allowed = {"date", "check_in", "check_out", "status"}
+    updates = {key: value for key, value in fields.items() if key in allowed}
+    if not updates:
+        return None
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        "SELECT id, employee_id, date, check_in, check_out, status FROM attendance "
+        "WHERE id=%s AND employee_id=%s",
+        (attendance_id, employee_id),
+    )
+    row = c.fetchone()
+    if row is None:
+        c.close()
+        release_conn(conn)
+        return None
+    old_values = {
+        "id": row[0], "employee_id": row[1], "date": row[2],
+        "check_in": row[3], "check_out": row[4], "status": row[5],
+    }
+    set_clause = ", ".join(f"{key}=%s" for key in updates)
+    c.execute(
+        f"UPDATE attendance SET {set_clause} WHERE id=%s",
+        (*updates.values(), attendance_id),
+    )
+    new_values = {**old_values, **updates}
+    c.execute(
+        "INSERT INTO attendance_audit "
+        "(attendance_id, employee_id, action, old_values, new_values, changed_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (
+            attendance_id, employee_id, "manual_correction",
+            json.dumps(old_values), json.dumps(new_values), datetime.now().isoformat(),
+        ),
+    )
+    conn.commit()
+    c.close()
+    release_conn(conn)
+    return new_values
 
 
 def get_open_session(employee_id):
@@ -275,7 +384,7 @@ def get_attendance_df():
     multiple rows here.
     """
     df = pd.read_sql_query("""
-        SELECT e.id AS employee_id, e.name, e.department, a.date,
+        SELECT a.id AS attendance_id, e.id AS employee_id, e.name, e.department, a.date,
                a.check_in, a.check_out, a.status
         FROM attendance a JOIN employees e ON a.employee_id = e.id
         ORDER BY a.date DESC, a.check_in DESC
@@ -320,6 +429,192 @@ def get_daily_hours_summary(start_date=None, end_date=None):
     return grouped
 
 
+def _parse_working_days(value):
+    try:
+        days = {int(day) for day in (value or "0,1,2,3,4").split(",")}
+        return {day for day in days if 0 <= day <= 6}
+    except (TypeError, ValueError):
+        return {0, 1, 2, 3, 4}
+
+
+def _scheduled_dates(employee, start, end):
+    hire = date.fromisoformat(employee["hire_date"]) if employee.get("hire_date") else start
+    termination = (
+        date.fromisoformat(employee["termination_date"])
+        if employee.get("termination_date") else end
+    )
+    first = max(start, hire)
+    last = min(end, termination, date.today())
+    if first > last:
+        return []
+    working_days = _parse_working_days(employee.get("working_days"))
+    result = []
+    current = first
+    while current <= last:
+        if current.weekday() in working_days:
+            result.append(current)
+        current += timedelta(days=1)
+    return result
+
+
+def _time_to_minutes(value):
+    if not value:
+        return None
+    parsed = datetime.strptime(value[:5], "%H:%M")
+    return parsed.hour * 60 + parsed.minute
+
+
+def _employee_period_metrics(employee, start, end, attendance_df=None):
+    if attendance_df is None:
+        attendance_df = get_employee_attendance_df(employee["id"], start.isoformat(), end.isoformat())
+    scheduled = _scheduled_dates(employee, start, end)
+    scheduled_strings = {day.isoformat() for day in scheduled}
+    attended_strings = set()
+    if not attendance_df.empty:
+        attended_strings = set(attendance_df[attendance_df["check_in"].notna()]["date"].tolist())
+    scheduled_attended = scheduled_strings & attended_strings
+    scheduled_count = len(scheduled_strings)
+    return {
+        "scheduled_days": scheduled_count,
+        "present_days": len(attended_strings),
+        "scheduled_present_days": len(scheduled_attended),
+        "absent_days": len(scheduled_strings - attended_strings),
+        "attendance_rate": round(len(scheduled_attended) / scheduled_count * 100, 1) if scheduled_count else 0,
+    }
+
+
+def get_employee_insights(employee_id, start_date, end_date):
+    employee = get_employee(employee_id)
+    if employee is None:
+        return None
+    start = date.fromisoformat(start_date)
+    end = min(date.fromisoformat(end_date), date.today())
+    raw = get_employee_attendance_df(employee_id, start.isoformat(), end.isoformat())
+    scheduled = _scheduled_dates(employee, start, end)
+    scheduled_strings = {day.isoformat() for day in scheduled}
+
+    sessions_by_date = {}
+    if not raw.empty:
+        for record in raw.astype(object).where(raw.notnull(), None).to_dict(orient="records"):
+            sessions_by_date.setdefault(record["date"], []).append(record)
+
+    shift_start_minutes = _time_to_minutes(employee.get("shift_start")) or 0
+    shift_end_minutes = _time_to_minutes(employee.get("shift_end")) or shift_start_minutes
+    expected_hours = max((shift_end_minutes - shift_start_minutes) / 60, 0)
+    all_dates = sorted(scheduled_strings | set(sessions_by_date))
+    daily = []
+    on_time_days = 0
+    late_days = 0
+    total_hours = 0.0
+    completed_days = 0
+    missing_checkouts = 0
+
+    for day_string in all_dates:
+        sessions = sorted(sessions_by_date.get(day_string, []), key=lambda row: row.get("check_in") or "")
+        present = any(session.get("check_in") for session in sessions)
+        completed_hours = [session.get("work_hours") for session in sessions if session.get("work_hours") is not None]
+        day_hours = round(sum(float(hours) for hours in completed_hours), 2) if completed_hours else None
+        first_in = next((session.get("check_in") for session in sessions if session.get("check_in")), None)
+        checkouts = [session.get("check_out") for session in sessions if session.get("check_out")]
+        last_out = max(checkouts) if checkouts else None
+        missing = sum(1 for session in sessions if session.get("check_in") and not session.get("check_out"))
+        first_status = next((session.get("status") for session in sessions if session.get("status") in {"on_time", "late"}), None)
+        late_minutes = max((_time_to_minutes(first_in) or shift_start_minutes) - shift_start_minutes, 0) if first_in else 0
+        early_minutes = max(shift_end_minutes - (_time_to_minutes(last_out) or shift_end_minutes), 0) if last_out else 0
+        status = "absent" if day_string in scheduled_strings and not present else (first_status or ("present" if present else "not_scheduled"))
+        flags = []
+        if missing:
+            flags.append("Missing check-out")
+        if day_hours is not None and expected_hours and day_hours < expected_hours * 0.5:
+            flags.append("Unusually short day")
+        if late_minutes > 30:
+            flags.append("More than 30 minutes late")
+        if early_minutes > 60:
+            flags.append("Left more than 1 hour early")
+        if first_status == "on_time":
+            on_time_days += 1
+        elif first_status == "late":
+            late_days += 1
+        if day_hours is not None:
+            total_hours += day_hours
+            completed_days += 1
+        missing_checkouts += missing
+        daily.append({
+            "date": day_string,
+            "scheduled": day_string in scheduled_strings,
+            "present": present,
+            "status": status,
+            "first_check_in": first_in,
+            "last_check_out": last_out,
+            "work_hours": day_hours,
+            "expected_hours": round(expected_hours, 2),
+            "late_minutes": late_minutes,
+            "early_departure_minutes": early_minutes,
+            "session_count": len(sessions),
+            "missing_checkouts": missing,
+            "flags": flags,
+        })
+
+    base_metrics = _employee_period_metrics(employee, start, end, raw)
+    attended_scheduled = [item for item in daily if item["scheduled"] and item["present"]]
+    scheduled_statuses = [item["status"] for item in daily if item["scheduled"]]
+
+    streak = 0
+    present_dates = {item["date"] for item in daily if item["present"]}
+    for scheduled_day in reversed(scheduled):
+        if scheduled_day.isoformat() not in present_dates:
+            break
+        streak += 1
+
+    buckets = {}
+    for item in daily:
+        day_value = date.fromisoformat(item["date"])
+        week_start = (day_value - timedelta(days=day_value.weekday())).isoformat()
+        bucket = buckets.setdefault(week_start, {"period": week_start, "on_time": 0, "present": 0, "absent": 0, "late": 0, "hours": 0})
+        if item["scheduled"]:
+            if item["present"]:
+                bucket["late" if item["status"] == "late" else ("on_time" if item["status"] == "on_time" else "present")] += 1
+            else:
+                bucket["absent"] += 1
+        bucket["hours"] = round(bucket["hours"] + (item["work_hours"] or 0), 2)
+
+    months = {}
+    for item in daily:
+        month_key = item["date"][:7]
+        bucket = months.setdefault(month_key, {"period": month_key, "on_time": 0, "present": 0, "absent": 0, "late": 0, "hours": 0})
+        if item["scheduled"]:
+            if item["present"]:
+                bucket["late" if item["status"] == "late" else ("on_time" if item["status"] == "on_time" else "present")] += 1
+            else:
+                bucket["absent"] += 1
+        bucket["hours"] = round(bucket["hours"] + (item["work_hours"] or 0), 2)
+
+    summary = {
+        **base_metrics,
+        "on_time_days": on_time_days,
+        "late_days": late_days,
+        "total_work_hours": round(total_hours, 2),
+        "average_work_hours": round(total_hours / completed_days, 2) if completed_days else 0,
+        "missing_checkouts": missing_checkouts,
+        "attendance_streak": streak,
+        "average_late_minutes": round(sum(item["late_minutes"] for item in attended_scheduled) / len(attended_scheduled), 1) if attended_scheduled else 0,
+        "average_early_departure_minutes": round(sum(item["early_departure_minutes"] for item in attended_scheduled) / len(attended_scheduled), 1) if attended_scheduled else 0,
+    }
+    return {
+        "period": {"start_date": start.isoformat(), "end_date": end.isoformat()},
+        "summary": summary,
+        "distribution": [
+            {"name": "On time", "value": scheduled_statuses.count("on_time")},
+            {"name": "Late", "value": scheduled_statuses.count("late")},
+            {"name": "Present", "value": scheduled_statuses.count("present")},
+            {"name": "Absent", "value": scheduled_statuses.count("absent")},
+        ],
+        "daily": daily,
+        "weekly": list(buckets.values()),
+        "monthly": list(months.values()),
+    }
+
+
 def get_today_summary():
     """Returns (total_employees, attended_today, absent_today)."""
     today = date.today().isoformat()
@@ -340,6 +635,7 @@ def get_today_summary():
 def delete_employee(employee_id):
     conn = get_conn()
     c = conn.cursor()
+    c.execute("DELETE FROM attendance_audit WHERE employee_id=%s", (employee_id,))
     c.execute("DELETE FROM attendance WHERE employee_id=%s", (employee_id,))
     c.execute("DELETE FROM employees WHERE id=%s", (employee_id,))
     conn.commit()
