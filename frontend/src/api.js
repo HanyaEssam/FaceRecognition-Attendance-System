@@ -134,6 +134,15 @@ export const getHealth = () =>
     .get("/health")
     .then((response) => response.data);
 
+export const getPlateDetectorStatus = () =>
+  api.get("/plates/status").then((response) => response.data);
+
+export const detectLicensePlates = (file) => {
+  const formData = new FormData();
+  formData.append("file", file);
+  return api.post("/plates/detect", formData).then((response) => response.data);
+};
+
 
 export const getVisitorPhotoUrl = (visitorId) => api.get(`/visitors/${visitorId}/photo-url`).then(r => r.data);
 

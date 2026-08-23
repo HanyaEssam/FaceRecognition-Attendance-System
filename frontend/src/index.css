@@ -178,6 +178,37 @@ a { color: var(--accent); }
   display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
 }
 .stat-card-text { display: flex; flex-direction: column; gap: 6px; }
+
+/* ---------- License plate detection ---------- */
+.plate-page { display: flex; flex-direction: column; gap: 18px; }
+.plate-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.plate-heading h2 { margin: 0 0 6px; font-size: 1.45rem; }
+.plate-heading p { margin: 0; color: var(--text-secondary); font-size: .88rem; }
+.model-status { padding: 7px 11px; border-radius: 999px; font-size: .76rem; font-weight: 700; white-space: nowrap; }
+.model-status.ready { color: var(--success); background: var(--success-soft); }
+.model-status.missing { color: var(--danger); background: var(--danger-soft); }
+.plate-grid { display: grid; grid-template-columns: minmax(260px, .7fr) minmax(360px, 1.3fr); gap: 16px; }
+.plate-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); padding: 20px; }
+.plate-upload { display: flex; flex-direction: column; align-items: flex-start; gap: 11px; }
+.plate-upload > svg { color: var(--accent); }
+.plate-upload h3, .plate-results h3 { margin: 0; }
+.plate-upload p { color: var(--text-secondary); font-size: .84rem; line-height: 1.55; margin: 0; }
+.plate-file-button, .plate-detect-button { border: 0; border-radius: var(--radius-sm); padding: 10px 14px; font: inherit; font-size: .84rem; font-weight: 700; cursor: pointer; }
+.plate-file-button { color: var(--accent-hover); background: var(--accent-soft); }
+.plate-file-button input { display: none; }
+.plate-detect-button { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: auto; color: white; background: var(--accent); }
+.plate-detect-button:disabled { cursor: not-allowed; opacity: .5; }
+.plate-filename { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: .78rem; }
+.plate-error { color: var(--danger) !important; }
+.plate-preview { display: grid; place-items: center; min-height: 360px; background: var(--surface-sunken); overflow: hidden; }
+.plate-preview img { display: block; width: 100%; max-height: 560px; object-fit: contain; border-radius: var(--radius-md); }
+.plate-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--text-muted); }
+.plate-result-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 14px; }
+.plate-result-list article { display: grid; gap: 7px; padding: 14px; background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text-secondary); font-size: .78rem; }
+.plate-text { color: var(--text-primary); font-size: 1.25rem; font-weight: 700; }
+.spin { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 800px) { .plate-grid { grid-template-columns: 1fr; } .plate-heading { flex-direction: column; } }
 .stat-label {
   font-size: 0.72rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
   color: var(--text-muted);

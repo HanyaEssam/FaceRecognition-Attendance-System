@@ -10,6 +10,7 @@ import AddEmployee from "./pages/AddEmployee";
 import Visitors from "./pages/Visitors";
 import AttendanceLog from "./pages/AttendanceLog";
 import Settings from "./pages/Settings";
+import PlateDetection from "./pages/PlateDetection";
 
 function App() {
   return (
@@ -51,6 +52,11 @@ function App() {
           <Route
             path="attendance"
             element={<AttendanceLog />}
+          />
+
+          <Route
+            path="plates"
+            element={<PlateDetection />}
           />
 
           <Route

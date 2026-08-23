@@ -8,6 +8,7 @@ import {
   UserPlus,
   ContactRound,
   ClipboardList,
+  ScanLine,
   Settings,
 } from "lucide-react";
 
@@ -65,6 +66,11 @@ function Layout() {
       to: "/attendance",
       label: "Attendance Log",
       icon: ClipboardList,
+    },
+    {
+      to: "/plates",
+      label: "Plate Detection",
+      icon: ScanLine,
     },
     {
       to: "/settings",

@@ -7,6 +7,7 @@ backend/.env
 
 # Model files -- large binaries, download separately per README
 backend/models/*.onnx
+models/*.pt
 
 # Node / React
 frontend/node_modules/

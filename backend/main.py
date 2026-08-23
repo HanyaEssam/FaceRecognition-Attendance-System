@@ -115,6 +115,7 @@ from face_pipeline import (
 # ============================================================
 
 import kiosk_service
+import plate_service
 
 
 # ============================================================
@@ -355,6 +356,43 @@ class VisitorIdentityUpdate(BaseModel):
     full_name: str
     national_id: str
     address: Optional[str] = None
+
+
+# ============================================================
+# License plate detection
+# ============================================================
+
+_ALLOWED_PLATE_IMAGE_TYPES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+}
+
+
+@router.get("/plates/status")
+def plate_detector_status():
+    return plate_service.status()
+
+
+@router.post("/plates/detect")
+async def detect_license_plates(file: UploadFile = File(...)):
+    content_type = (file.content_type or "").split(";", 1)[0].lower()
+    if content_type not in _ALLOWED_PLATE_IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Plate image must be a JPEG or PNG file.")
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded image is empty.")
+
+    try:
+        return await run_in_threadpool(plate_service.detect, image_bytes)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except Exception as error:
+        print("Plate detection failed:", repr(error))
+        raise HTTPException(status_code=500, detail="Plate detection failed.") from error
 
 
 # ============================================================
