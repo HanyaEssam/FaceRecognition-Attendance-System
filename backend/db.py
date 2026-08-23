@@ -87,9 +87,19 @@ def init_db():
         "camera_out": "TEXT",
         "check_in": "TEXT",
         "check_out": "TEXT",
+        "full_name": "TEXT",
+        "national_id": "TEXT",
+        "address": "TEXT",
+        "identity_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "identity_updated_at": "TIMESTAMPTZ",
     }
     for col, coltype in extra_visitor_cols.items():
         c.execute(f"ALTER TABLE visitors ADD COLUMN IF NOT EXISTS {col} {coltype}")
+    c.execute("""
+        CREATE INDEX IF NOT EXISTS visitors_national_id_idx
+        ON visitors (national_id)
+        WHERE national_id IS NOT NULL
+    """)
     conn.commit()
     c.execute("UPDATE visitors SET check_in = detected_at WHERE check_in IS NULL")
     conn.commit()
@@ -376,6 +386,79 @@ def log_check_out(employee_id):
     return "checked_out"
 
 
+def _session_seconds(start_time, end_time):
+    """Return exact elapsed seconds between two same-day HH:MM:SS values."""
+    if pd.isna(start_time) or pd.isna(end_time):
+        return None
+
+    fmt = "%H:%M:%S"
+    start = datetime.strptime(start_time, fmt)
+    end = datetime.strptime(end_time, fmt)
+    elapsed = int((end - start).total_seconds())
+    return elapsed if elapsed >= 0 else None
+
+
+def _session_minutes(start_time, end_time):
+    """Backward-compatible exact duration expressed in minutes."""
+    seconds = _session_seconds(start_time, end_time)
+    return seconds / 60 if seconds is not None else None
+
+
+def _add_session_metrics(df):
+    """
+    Add working time and time spent outside between consecutive sessions.
+
+    The outside interval belongs to the returned session: it starts at the
+    previous session's check-out and ends at this session's check-in.
+    """
+    if df.empty:
+        return df
+
+    df = df.copy()
+
+    def work_seconds(row):
+        return _session_seconds(row["check_in"], row["check_out"])
+
+    df["work_seconds"] = df.apply(work_seconds, axis=1)
+    df["work_hours"] = df["work_seconds"].apply(
+        lambda seconds: round(seconds / 3600, 2)
+        if not pd.isna(seconds)
+        else None
+    )
+    df["outside_minutes"] = np.nan
+    df["outside_seconds"] = np.nan
+
+    chronological = df.sort_values(
+        ["employee_id", "date", "check_in", "attendance_id"],
+        ascending=True,
+        na_position="last",
+    )
+
+    for _, sessions in chronological.groupby(
+        ["employee_id", "date"],
+        sort=False,
+    ):
+        previous_check_out = None
+
+        for index, session in sessions.iterrows():
+            if previous_check_out is not None:
+                outside_seconds = _session_seconds(
+                    previous_check_out,
+                    session["check_in"],
+                )
+                if outside_seconds is not None:
+                    df.at[index, "outside_seconds"] = outside_seconds
+                    df.at[index, "outside_minutes"] = outside_seconds / 60
+
+            previous_check_out = (
+                session["check_out"]
+                if not pd.isna(session["check_out"])
+                else None
+            )
+
+    return df
+
+
 def get_attendance_df():
     """
     Returns every attendance SESSION as its own row (no longer collapsed
@@ -390,18 +473,7 @@ def get_attendance_df():
         ORDER BY a.date DESC, a.check_in DESC
     """, _engine)
 
-    if not df.empty:
-        def work_hours(row):
-            if pd.isna(row["check_in"]) or pd.isna(row["check_out"]):
-                return None
-            fmt = "%H:%M:%S"
-            t_in = datetime.strptime(row["check_in"], fmt)
-            t_out = datetime.strptime(row["check_out"], fmt)
-            delta = (t_out - t_in).total_seconds() / 3600
-            return round(delta, 2) if delta >= 0 else None
-        df["work_hours"] = df.apply(work_hours, axis=1)
-
-    return df
+    return _add_session_metrics(df)
 
 
 def get_daily_hours_summary(start_date=None, end_date=None):
@@ -423,8 +495,13 @@ def get_daily_hours_summary(start_date=None, end_date=None):
 
     grouped = df.groupby(
         ["employee_id", "name", "department", "date"], as_index=False
-    )["work_hours"].sum(min_count=1)
-    grouped = grouped.rename(columns={"work_hours": "total_work_hours"})
+    )[["work_hours", "work_seconds", "outside_minutes", "outside_seconds"]].sum(min_count=1)
+    grouped = grouped.rename(columns={
+        "work_hours": "total_work_hours",
+        "work_seconds": "total_work_seconds",
+        "outside_minutes": "total_outside_minutes",
+        "outside_seconds": "total_outside_seconds",
+    })
     grouped = grouped.sort_values(["date", "name"], ascending=[False, True])
     return grouped
 
@@ -506,14 +583,20 @@ def get_employee_insights(employee_id, start_date, end_date):
     on_time_days = 0
     late_days = 0
     total_hours = 0.0
+    total_work_seconds = 0
     completed_days = 0
     missing_checkouts = 0
+    total_outside_seconds = 0
 
     for day_string in all_dates:
         sessions = sorted(sessions_by_date.get(day_string, []), key=lambda row: row.get("check_in") or "")
         present = any(session.get("check_in") for session in sessions)
-        completed_hours = [session.get("work_hours") for session in sessions if session.get("work_hours") is not None]
-        day_hours = round(sum(float(hours) for hours in completed_hours), 2) if completed_hours else None
+        completed_work_seconds = [session.get("work_seconds") for session in sessions if session.get("work_seconds") is not None]
+        day_work_seconds = int(sum(float(seconds) for seconds in completed_work_seconds)) if completed_work_seconds else None
+        day_hours = round(day_work_seconds / 3600, 2) if day_work_seconds is not None else None
+        outside_intervals = [session.get("outside_seconds") for session in sessions if session.get("outside_seconds") is not None]
+        day_outside_seconds = int(sum(float(seconds) for seconds in outside_intervals))
+        day_outside_minutes = day_outside_seconds / 60
         first_in = next((session.get("check_in") for session in sessions if session.get("check_in")), None)
         checkouts = [session.get("check_out") for session in sessions if session.get("check_out")]
         last_out = max(checkouts) if checkouts else None
@@ -537,7 +620,9 @@ def get_employee_insights(employee_id, start_date, end_date):
             late_days += 1
         if day_hours is not None:
             total_hours += day_hours
+            total_work_seconds += day_work_seconds
             completed_days += 1
+        total_outside_seconds += day_outside_seconds
         missing_checkouts += missing
         daily.append({
             "date": day_string,
@@ -547,6 +632,9 @@ def get_employee_insights(employee_id, start_date, end_date):
             "first_check_in": first_in,
             "last_check_out": last_out,
             "work_hours": day_hours,
+            "work_seconds": day_work_seconds,
+            "outside_minutes": day_outside_minutes,
+            "outside_seconds": day_outside_seconds,
             "expected_hours": round(expected_hours, 2),
             "late_minutes": late_minutes,
             "early_departure_minutes": early_minutes,
@@ -594,7 +682,11 @@ def get_employee_insights(employee_id, start_date, end_date):
         "on_time_days": on_time_days,
         "late_days": late_days,
         "total_work_hours": round(total_hours, 2),
+        "total_work_seconds": total_work_seconds,
         "average_work_hours": round(total_hours / completed_days, 2) if completed_days else 0,
+        "average_work_seconds": round(total_work_seconds / completed_days) if completed_days else 0,
+        "total_outside_minutes": total_outside_seconds / 60,
+        "total_outside_seconds": total_outside_seconds,
         "missing_checkouts": missing_checkouts,
         "attendance_streak": streak,
         "average_late_minutes": round(sum(item["late_minutes"] for item in attended_scheduled) / len(attended_scheduled), 1) if attended_scheduled else 0,
@@ -612,6 +704,146 @@ def get_employee_insights(employee_id, start_date, end_date):
         "daily": daily,
         "weekly": list(buckets.values()),
         "monthly": list(months.values()),
+    }
+
+
+def _is_employee_scheduled(employee, day):
+    """Return whether an employee is expected to work on a given date."""
+    try:
+        hire_date = (
+            date.fromisoformat(employee["hire_date"])
+            if employee.get("hire_date")
+            else None
+        )
+        termination_date = (
+            date.fromisoformat(employee["termination_date"])
+            if employee.get("termination_date")
+            else None
+        )
+    except ValueError:
+        hire_date = None
+        termination_date = None
+
+    if hire_date and day < hire_date:
+        return False
+    if termination_date and day > termination_date:
+        return False
+    return day.weekday() in _parse_working_days(employee.get("working_days"))
+
+
+def _shift_has_ended(employee, now):
+    try:
+        shift_end = datetime.strptime(employee.get("shift_end") or "23:59", "%H:%M").time()
+    except ValueError:
+        shift_end = datetime.strptime("23:59", "%H:%M").time()
+    return now.time() >= shift_end
+
+
+def _employee_presence_record(employee, sessions, now):
+    """Build the live-presence state for one employee."""
+    scheduled = _is_employee_scheduled(employee, now.date())
+    latest = sessions[-1] if sessions else None
+
+    if latest and latest.get("check_in") and not latest.get("check_out"):
+        presence = "inside"
+    elif latest:
+        presence = "checked_out" if _shift_has_ended(employee, now) else "outside"
+    else:
+        presence = "not_arrived" if scheduled else "off_schedule"
+
+    return {
+        "employee_id": employee["id"],
+        "name": employee["name"],
+        "department": employee.get("department"),
+        "job_title": employee.get("job_title"),
+        "shift_start": employee.get("shift_start"),
+        "shift_end": employee.get("shift_end"),
+        "scheduled_today": scheduled,
+        "presence": presence,
+        "last_check_in": latest.get("check_in") if latest else None,
+        "last_check_out": latest.get("check_out") if latest else None,
+        "last_status": latest.get("status") if latest else None,
+        "session_count": len(sessions),
+    }
+
+
+def get_live_presence():
+    """
+    Return current employee presence based on today's latest session.
+
+    A closed session remains "outside" until the employee's configured
+    shift end. After shift end it becomes "checked_out". A new returned
+    session immediately moves the employee back to "inside".
+    """
+    now = datetime.now()
+    today = now.date().isoformat()
+
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        "SELECT id, name, department, job_title, shift_start, shift_end, "
+        "hire_date, termination_date, working_days "
+        "FROM employees ORDER BY name"
+    )
+    employee_rows = c.fetchall()
+    c.execute(
+        "SELECT id, employee_id, check_in, check_out, status "
+        "FROM attendance WHERE date=%s "
+        "ORDER BY employee_id, check_in, id",
+        (today,),
+    )
+    rows = c.fetchall()
+    c.close()
+    release_conn(conn)
+
+    employees = [
+        {
+            "id": row[0],
+            "name": row[1],
+            "department": row[2],
+            "job_title": row[3],
+            "shift_start": row[4],
+            "shift_end": row[5],
+            "hire_date": row[6],
+            "termination_date": row[7],
+            "working_days": row[8],
+        }
+        for row in employee_rows
+    ]
+    sessions_by_employee = {}
+    for row in rows:
+        sessions_by_employee.setdefault(row[1], []).append({
+            "attendance_id": row[0],
+            "check_in": row[2],
+            "check_out": row[3],
+            "status": row[4],
+        })
+
+    records = [
+        _employee_presence_record(
+            employee,
+            sessions_by_employee.get(employee["id"], []),
+            now,
+        )
+        for employee in employees
+    ]
+    state_order = {
+        "inside": 0,
+        "outside": 1,
+        "not_arrived": 2,
+        "checked_out": 3,
+        "off_schedule": 4,
+    }
+    records.sort(key=lambda item: (state_order[item["presence"]], item["name"].lower()))
+    counts = {
+        state: sum(record["presence"] == state for record in records)
+        for state in state_order
+    }
+
+    return {
+        "generated_at": now.isoformat(timespec="seconds"),
+        "counts": counts,
+        "employees": records,
     }
 
 
@@ -691,10 +923,13 @@ def log_visitor_check_out(session_id, camera="main gate out"):
         return None
 
     check_in_time = datetime.strptime(row[0], "%H:%M:%S")
-    duration_minutes = round((now - datetime.combine(now.date(), check_in_time.time())).total_seconds() / 60, 1)
+    check_out_text = now.strftime("%H:%M:%S")
+    check_out_time = datetime.strptime(check_out_text, "%H:%M:%S")
+    duration_seconds = int((check_out_time - check_in_time).total_seconds())
+    duration_minutes = duration_seconds / 60
 
     c.execute("UPDATE visitors SET check_out=%s, camera_out=%s WHERE id=%s",
-              (now.strftime("%H:%M:%S"), camera, session_id))
+              (check_out_text, camera, session_id))
     conn.commit()
     c.close()
     release_conn(conn)
@@ -703,20 +938,153 @@ def log_visitor_check_out(session_id, camera="main gate out"):
 
 def get_visitors_df():
     df = pd.read_sql_query(
-        "SELECT id, date, check_in, check_out, camera_in, camera_out, best_similarity, photo_path "
+        "SELECT id, date, check_in, check_out, camera_in, camera_out, "
+        "best_similarity, photo_path, full_name, national_id, address, "
+        "identity_verified, identity_updated_at::TEXT AS identity_updated_at "
         "FROM visitors ORDER BY date DESC, check_in DESC", _engine
     )
     if not df.empty:
         def duration(row):
             if pd.isna(row["check_in"]) or pd.isna(row["check_out"]):
-                return None
+                return None, None
             fmt = "%H:%M:%S"
             t_in = datetime.strptime(row["check_in"], fmt)
             t_out = datetime.strptime(row["check_out"], fmt)
-            delta = (t_out - t_in).total_seconds() / 60
-            return round(delta, 1) if delta >= 0 else None
-        df["duration_minutes"] = df.apply(duration, axis=1)
+            seconds = int((t_out - t_in).total_seconds())
+            if seconds < 0:
+                return None, None
+            return seconds, seconds / 60
+        durations = df.apply(duration, axis=1)
+        df["duration_seconds"] = durations.apply(lambda value: value[0])
+        df["duration_minutes"] = durations.apply(lambda value: value[1])
     return df
+
+
+def update_visitor_identity(
+    visitor_id,
+    full_name,
+    national_id,
+    address=None,
+    identity_verified=True,
+):
+    """Attach receptionist-confirmed identity data to a visitor session."""
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute(
+            """
+            UPDATE visitors
+            SET full_name=%s,
+                national_id=%s,
+                address=%s,
+                identity_verified=%s,
+                identity_updated_at=CURRENT_TIMESTAMP
+            WHERE id=%s
+            RETURNING id, full_name, national_id, address,
+                      identity_verified, identity_updated_at::TEXT
+            """,
+            (
+                full_name,
+                national_id,
+                address,
+                identity_verified,
+                visitor_id,
+            ),
+        )
+        row = c.fetchone()
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        c.close()
+        release_conn(conn)
+
+    if row is None:
+        return None
+
+    return {
+        "id": row[0],
+        "full_name": row[1],
+        "national_id": row[2],
+        "address": row[3],
+        "identity_verified": row[4],
+        "identity_updated_at": row[5],
+    }
+
+
+def get_visitor_by_national_id(national_id):
+    """Return the most recent visitor session matching a National ID."""
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        """
+        SELECT id, full_name, national_id, address, identity_verified,
+               identity_updated_at::TEXT, date, check_in, check_out
+        FROM visitors
+        WHERE national_id=%s
+        ORDER BY date DESC, check_in DESC, id DESC
+        LIMIT 1
+        """,
+        (national_id,),
+    )
+    row = c.fetchone()
+    c.close()
+    release_conn(conn)
+
+    if row is None:
+        return None
+
+    return {
+        "id": row[0],
+        "full_name": row[1],
+        "national_id": row[2],
+        "address": row[3],
+        "identity_verified": row[4],
+        "identity_updated_at": row[5],
+        "date": row[6],
+        "check_in": row[7],
+        "check_out": row[8],
+    }
+
+
+def get_visitor(visitor_id):
+    """Return one visitor session, including full identity data for editing."""
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        """
+        SELECT id, date, check_in, check_out, camera_in, camera_out,
+               best_similarity, photo_path, full_name, national_id,
+               address, identity_verified, identity_updated_at::TEXT
+        FROM visitors
+        WHERE id=%s
+        """,
+        (visitor_id,),
+    )
+    row = c.fetchone()
+    c.close()
+    release_conn(conn)
+
+    if row is None:
+        return None
+
+    keys = (
+        "id",
+        "date",
+        "check_in",
+        "check_out",
+        "camera_in",
+        "camera_out",
+        "best_similarity",
+        "photo_path",
+        "full_name",
+        "national_id",
+        "address",
+        "identity_verified",
+        "identity_updated_at",
+    )
+    return dict(zip(keys, row))
 
 
 def get_visitor_count_today():

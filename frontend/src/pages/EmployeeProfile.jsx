@@ -9,10 +9,11 @@ import {
   Trash2, TriangleAlert, UserRound, XCircle,
 } from "lucide-react";
 import {
-  correctEmployeeAttendance, deleteEmployee, employeeAttendanceExportUrl,
-  getEmployee, getEmployeeAttendance, getEmployeeAttendanceAudit,
+  deleteEmployee, employeeAttendanceExportUrl,
+  getEmployee, getEmployeeAttendance,
   getEmployeeInsights, updateEmployee,
 } from "../api";
+import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
 
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const PIE_COLORS = { "On time": "#148A4A", Late: "#B4650A", Present: "#2A5CE0", Absent: "#C5301F" };
@@ -34,10 +35,13 @@ const getPreset = (preset) => {
   return { startDate: formatDate(start), endDate: formatDate(end) };
 };
 
-const minutesLabel = (minutes) => {
-  if (minutes == null) return "—";
-  const hours = Math.floor(minutes / 60) % 24;
-  return `${String(hours).padStart(2, "0")}:${String(Math.round(minutes % 60)).padStart(2, "0")}`;
+const minutesToClockTime = (minutes) => {
+  const safeMinutes = Number(minutes) || 0;
+  const hours = Math.floor(safeMinutes / 60) % 24;
+  const remainingMinutes = Math.round(safeMinutes % 60);
+  return `${String(hours).padStart(2, "0")}:${String(
+    remainingMinutes
+  ).padStart(2, "0")}`;
 };
 
 function MetricCard({ label, value, detail, icon: Icon, tone = "accent" }) {
@@ -61,13 +65,11 @@ function EmployeeProfile() {
   const [form, setForm] = useState(null);
   const [insights, setInsights] = useState(null);
   const [sessions, setSessions] = useState([]);
-  const [audit, setAudit] = useState([]);
   const [startDate, setStartDate] = useState(initialPeriod.startDate);
   const [endDate, setEndDate] = useState(initialPeriod.endDate);
   const [activePreset, setActivePreset] = useState("month");
   const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(false);
-  const [editingSession, setEditingSession] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
@@ -85,11 +87,10 @@ function EmployeeProfile() {
   }, [employeeId, params]);
 
   useEffect(() => {
-    Promise.all([getEmployee(employeeId), getEmployeeAttendanceAudit(employeeId)])
-      .then(([employeeData, auditData]) => {
+    getEmployee(employeeId)
+      .then((employeeData) => {
         setEmployee(employeeData);
         setForm(employeeData);
-        setAudit(auditData);
       })
       .catch((requestError) => setError(requestError.response?.data?.detail || requestError.message));
   }, [employeeId]);
@@ -140,28 +141,6 @@ function EmployeeProfile() {
     }
   };
 
-  const saveCorrection = async () => {
-    setBusy(true);
-    try {
-      const payload = {
-        date: editingSession.date,
-        check_in: editingSession.check_in || null,
-        check_out: editingSession.check_out || null,
-        status: editingSession.status || null,
-      };
-      await correctEmployeeAttendance(employeeId, editingSession.attendance_id, payload);
-      setEditingSession(null);
-      setMessage("Attendance correction saved and added to the audit history.");
-      const auditData = await getEmployeeAttendanceAudit(employeeId);
-      setAudit(auditData);
-      await loadAnalytics();
-    } catch (requestError) {
-      setError(requestError.response?.data?.detail || requestError.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const workingDays = new Set((form?.working_days || "0,1,2,3,4").split(",").map(Number));
   const toggleWorkingDay = (day) => {
     const next = new Set(workingDays);
@@ -188,7 +167,6 @@ function EmployeeProfile() {
         <div className="profile-identity">
           <div className="profile-title-row">
             <h2>{employee.name}</h2>
-            <span className={`status-pill ${employee.employee_status === "blacklist" ? "status-danger" : "status-success"}`}>{employee.employee_status}</span>
           </div>
           <p>{employee.job_title || "No job title"} · {employee.department || "No department"}</p>
           <div className="profile-meta">
@@ -201,7 +179,7 @@ function EmployeeProfile() {
       </section>
 
       <div className="profile-tabs">
-        {[["overview", "Attendance overview"], ["details", "Profile details"], ["audit", "Correction audit"]].map(([value, label]) => (
+        {[["overview", "Attendance overview"], ["details", "Profile details"]].map(([value, label]) => (
           <button key={value} className={tab === value ? "profile-tab active" : "profile-tab"} onClick={() => setTab(value)}>{label}</button>
         ))}
       </div>
@@ -233,10 +211,23 @@ function EmployeeProfile() {
             <MetricCard label="Attendance rate" value={`${insights.summary.attendance_rate}%`} detail="Based on scheduled weekdays" icon={CheckCircle2} tone="success" />
             <MetricCard label="Present days" value={insights.summary.present_days} detail={`${insights.summary.scheduled_days} scheduled days`} icon={CalendarDays} tone="accent" />
             <MetricCard label="Absent days" value={insights.summary.absent_days} detail="Scheduled weekdays only" icon={XCircle} tone="danger" />
-            <MetricCard label="Total hours" value={insights.summary.total_work_hours} detail={`${insights.summary.average_work_hours} average/day`} icon={Clock3} tone="teal" />
+            <MetricCard label="Total work time" value={insights.summary.total_work_seconds != null ? formatDurationSeconds(insights.summary.total_work_seconds) : formatDurationMinutes(insights.summary.total_work_hours != null ? insights.summary.total_work_hours * 60 : null)} detail={`${insights.summary.average_work_seconds != null ? formatDurationSeconds(insights.summary.average_work_seconds) : insights.summary.average_work_hours} average/day`} icon={Clock3} tone="teal" />
+            <MetricCard label="Time outside" value={insights.summary.total_outside_seconds != null ? formatDurationSeconds(insights.summary.total_outside_seconds) : formatDurationMinutes(insights.summary.total_outside_minutes)} detail="Between exit and returned check-in" icon={Clock3} tone="warning" />
             <MetricCard label="On time / late" value={`${insights.summary.on_time_days} / ${insights.summary.late_days}`} detail={`${insights.summary.average_late_minutes} min avg. late`} icon={TriangleAlert} tone="warning" />
             <MetricCard label="Attendance streak" value={`${insights.summary.attendance_streak} days`} detail={`${insights.summary.missing_checkouts} missing check-outs`} icon={CheckCircle2} tone="success" />
           </div>
+
+          <section className="chart-card heatmap-card">
+            <h3>Attendance calendar</h3>
+            <div className="heatmap-grid">
+              {insights.daily.map((day) => (
+                <div key={day.date} className={`heatmap-day heatmap-${day.status.replaceAll("_", "-")}`} title={`${day.date}: ${day.status}${day.work_hours != null ? `, ${day.work_hours} hours` : ""}`}>
+                  <span>{day.date.slice(8)}</span><small>{day.date.slice(5, 7)}</small>
+                </div>
+              ))}
+            </div>
+            <div className="heatmap-legend"><span className="legend-on-time" /> On time <span className="legend-late" /> Late <span className="legend-absent" /> Absent <span className="legend-present" /> Present</div>
+          </section>
 
           <div className="chart-row profile-chart-row">
             <div className="chart-card">
@@ -279,8 +270,8 @@ function EmployeeProfile() {
               <h3>First check-in trend</h3>
               <ResponsiveContainer width="100%" height={280}>
                 <LineChart data={trendData.slice(-31)}>
-                  <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="day" tick={{ fontSize: 11 }} /><YAxis domain={["dataMin - 30", "dataMax + 30"]} tickFormatter={minutesLabel} />
-                  <Tooltip formatter={(value) => minutesLabel(value)} /><ReferenceLine y={shiftMinutes} stroke="#B4650A" strokeDasharray="5 4" label="Shift" />
+                  <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="day" tick={{ fontSize: 11 }} /><YAxis domain={["dataMin - 30", "dataMax + 30"]} tickFormatter={minutesToClockTime} />
+                  <Tooltip formatter={(value) => minutesToClockTime(value)} /><ReferenceLine y={shiftMinutes} stroke="#B4650A" strokeDasharray="5 4" label="Shift" />
                   <Line type="monotone" dataKey="checkInMinutes" name="First check-in" stroke="#2A5CE0" strokeWidth={2} dot={{ r: 3 }} />
                 </LineChart>
               </ResponsiveContainer>
@@ -296,23 +287,11 @@ function EmployeeProfile() {
             </div>
           </div>
 
-          <section className="chart-card heatmap-card">
-            <h3>Attendance calendar</h3>
-            <div className="heatmap-grid">
-              {insights.daily.map((day) => (
-                <div key={day.date} className={`heatmap-day heatmap-${day.status.replaceAll("_", "-")}`} title={`${day.date}: ${day.status}${day.work_hours != null ? `, ${day.work_hours} hours` : ""}`}>
-                  <span>{day.date.slice(8)}</span><small>{day.date.slice(5, 7)}</small>
-                </div>
-              ))}
-            </div>
-            <div className="heatmap-legend"><span className="legend-on-time" /> On time <span className="legend-late" /> Late <span className="legend-absent" /> Absent <span className="legend-present" /> Present</div>
-          </section>
-
           <section className="profile-section">
-            <div className="section-heading"><div><h3>Attendance sessions</h3><p>Manual changes are recorded in the correction audit.</p></div></div>
+            <div className="section-heading"><div><h3>Attendance sessions</h3></div></div>
             <div className="table-scroll">
               <table className="data-table">
-                <thead><tr><th>Date</th><th>Check in</th><th>Check out</th><th>Status</th><th>Hours</th><th>Exceptions</th><th /></tr></thead>
+                <thead><tr><th>Date</th><th>Check in</th><th>Check out</th><th>Status</th><th>Work time</th><th>Outside before return</th><th>Exceptions</th></tr></thead>
                 <tbody>
                   {sessions.map((session) => {
                     const day = insights.daily.find((item) => item.date === session.date);
@@ -320,8 +299,7 @@ function EmployeeProfile() {
                       <tr key={session.attendance_id}>
                         <td>{session.date}</td><td>{session.check_in || "—"}</td><td>{session.check_out || "—"}</td>
                         <td><span className={`status-pill status-${session.status === "late" ? "warning" : "success"}`}>{session.status}</span></td>
-                        <td>{session.work_hours ?? "—"}</td><td>{day?.flags?.join(", ") || "—"}</td>
-                        <td><button className="btn-link" onClick={() => setEditingSession({ ...session })}><Edit3 size={14} /> Correct</button></td>
+                        <td>{session.work_seconds != null ? formatDurationSeconds(session.work_seconds) : formatDurationMinutes(session.work_hours != null ? session.work_hours * 60 : null)}</td><td>{session.outside_seconds != null ? formatDurationSeconds(session.outside_seconds) : formatDurationMinutes(session.outside_minutes)}</td><td>{day?.flags?.join(", ") || "—"}</td>
                       </tr>
                     );
                   })}
@@ -345,41 +323,17 @@ function EmployeeProfile() {
             ))}
             <label>Gender<select disabled={!editing} value={form.gender || ""} onChange={(event) => setForm({ ...form, gender: event.target.value || null })}><option value="">—</option><option>Male</option><option>Female</option></select></label>
             <label>Marital status<input disabled={!editing} value={form.marital_status || ""} onChange={(event) => setForm({ ...form, marital_status: event.target.value || null })} /></label>
-            <label>Employee status<select disabled={!editing} value={form.employee_status || "whitelist"} onChange={(event) => setForm({ ...form, employee_status: event.target.value })}><option value="whitelist">whitelist</option><option value="blacklist">blacklist</option></select></label>
           </div>
           <div className="form-block"><span className="form-label">Scheduled working days</span><div className="weekday-picker">{DAY_NAMES.map((name, day) => <label key={name}><input type="checkbox" disabled={!editing} checked={workingDays.has(day)} onChange={() => toggleWorkingDay(day)} /> {name.slice(0, 3)}</label>)}</div></div>
           <label className="notes-field">Internal notes<textarea disabled={!editing} rows="4" value={form.notes || ""} onChange={(event) => setForm({ ...form, notes: event.target.value || null })} /></label>
           {editing && <div className="action-row"><button className="btn-primary" disabled={busy} onClick={saveProfile}><Save size={16} /> Save changes</button><button className="btn-secondary" onClick={() => { setForm(employee); setEditing(false); }}>Cancel</button></div>}
           <hr />
           <h3>Delete employee</h3>
-          <label className="delete-confirm"><input type="checkbox" checked={confirmDelete} onChange={(event) => setConfirmDelete(event.target.checked)} /> I understand this permanently deletes {employee.name}, attendance sessions, and correction history.</label>
+          <label className="delete-confirm"><input type="checkbox" checked={confirmDelete} onChange={(event) => setConfirmDelete(event.target.checked)} /> I understand this permanently deletes {employee.name} and all associated attendance sessions.</label>
           <button className="btn-danger" disabled={!confirmDelete || busy} onClick={handleDelete}><Trash2 size={16} /> Delete employee</button>
         </section>
       )}
 
-      {tab === "audit" && (
-        <section className="profile-section">
-          <div className="section-heading"><div><h3>Attendance correction audit</h3><p>The 100 most recent manual corrections are shown.</p></div></div>
-          <div className="table-scroll"><table className="data-table"><thead><tr><th>Changed at</th><th>Session</th><th>Previous values</th><th>New values</th></tr></thead><tbody>{audit.map((entry) => <tr key={entry.id}><td>{entry.changed_at.replace("T", " ").slice(0, 19)}</td><td>#{entry.attendance_id}</td><td><code>{JSON.stringify(entry.old_values)}</code></td><td><code>{JSON.stringify(entry.new_values)}</code></td></tr>)}</tbody></table></div>
-          {audit.length === 0 && <p className="empty-state">No manual corrections have been made.</p>}
-        </section>
-      )}
-
-      {editingSession && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setEditingSession(null)}>
-          <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="correction-title" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="section-heading"><h3 id="correction-title">Correct attendance session #{editingSession.attendance_id}</h3><button className="icon-button" onClick={() => setEditingSession(null)}><XCircle size={20} /></button></div>
-            <p className="hint">Use 24-hour times including seconds. This change will be recorded in the audit.</p>
-            <div className="profile-grid">
-              <label>Date<input type="date" value={editingSession.date} onChange={(event) => setEditingSession({ ...editingSession, date: event.target.value })} /></label>
-              <label>Status<select value={editingSession.status || ""} onChange={(event) => setEditingSession({ ...editingSession, status: event.target.value })}><option value="on_time">on_time</option><option value="late">late</option><option value="returned">returned</option></select></label>
-              <label>Check in<input placeholder="HH:MM:SS" value={editingSession.check_in || ""} onChange={(event) => setEditingSession({ ...editingSession, check_in: event.target.value })} /></label>
-              <label>Check out<input placeholder="HH:MM:SS" value={editingSession.check_out || ""} onChange={(event) => setEditingSession({ ...editingSession, check_out: event.target.value })} /></label>
-            </div>
-            <div className="action-row"><button className="btn-primary" disabled={busy} onClick={saveCorrection}><Save size={16} /> Save correction</button><button className="btn-secondary" onClick={() => setEditingSession(null)}>Cancel</button></div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

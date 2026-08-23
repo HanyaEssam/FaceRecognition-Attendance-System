@@ -42,7 +42,7 @@ function Employees() {
           <thead>
             <tr>
               <th>ID</th><th>Name</th><th>Department</th><th>Job Title</th>
-              <th>Shift Start</th><th>Status</th><th aria-label="Actions" />
+              <th>Shift Start</th><th aria-label="Actions" />
             </tr>
           </thead>
           <tbody>
@@ -50,7 +50,6 @@ function Employees() {
               <tr key={employee.id} onClick={() => navigate(`/employees/${employee.id}`)}>
                 <td>{employee.id}</td><td>{employee.name}</td><td>{employee.department}</td>
                 <td>{employee.job_title || "—"}</td><td>{employee.shift_start}</td>
-                <td><span className={`status-pill ${employee.employee_status === "blacklist" ? "status-danger" : "status-success"}`}>{employee.employee_status}</span></td>
                 <td>
                   <button
                     className="btn-link"

@@ -10,9 +10,6 @@ console.log("Backend API URL:", API_BASE_URL);
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 60000,
-  headers: {
-    "Content-Type": "application/json",
-  },
 });
 
 export const getEmployees = () =>
@@ -94,6 +91,21 @@ export const getVisitors = (params = {}) =>
     .get("/visitors", { params })
     .then((response) => response.data);
 
+export const getVisitor = (visitorId) =>
+  api
+    .get(`/visitors/${visitorId}`)
+    .then((response) => response.data);
+
+export const scanVisitorNationalId = (formData) =>
+  api
+    .post("/visitors/national-id/scan", formData)
+    .then((response) => response.data);
+
+export const updateVisitorIdentity = (visitorId, payload) =>
+  api
+    .put(`/visitors/${visitorId}/identity`, payload)
+    .then((response) => response.data);
+
 const visitorExportUrl = (format, params = {}) => {
   const query = new URLSearchParams(
     Object.entries(params).filter(([, value]) => value)
@@ -110,6 +122,11 @@ export const exportVisitorsXlsxUrl = (params = {}) =>
 export const getDashboardStats = () =>
   api
     .get("/dashboard/stats")
+    .then((response) => response.data);
+
+export const getDashboardPresence = () =>
+  api
+    .get("/dashboard/presence")
     .then((response) => response.data);
 
 export const getHealth = () =>

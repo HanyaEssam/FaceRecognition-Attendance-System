@@ -42,13 +42,16 @@ from dotenv import load_dotenv
 from fastapi import (
     APIRouter,
     FastAPI,
+    File,
     HTTPException,
+    UploadFile,
 )
 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 
 # ============================================================
@@ -56,6 +59,17 @@ from pydantic import BaseModel
 # ============================================================
 
 load_dotenv()
+
+
+# ============================================================
+# National ID OCR
+# ============================================================
+
+from ocr_service import (
+    extract_id_data,
+    is_valid_egyptian_national_id,
+    normalize_digits,
+)
 
 
 # ============================================================
@@ -73,12 +87,15 @@ from db import (
     get_employee_attendance_df,
     get_employee_audit,
     get_employee_insights,
+    get_live_presence,
     get_today_summary,
     get_visitor_count_today,
+    get_visitor,
     get_visitors_df,
     init_db,
     get_visitor_photo_path,
     get_visitor_photo_url,
+    update_visitor_identity,
     update_employee_profile,
 )
 
@@ -331,6 +348,13 @@ class KioskScanRequest(BaseModel):
     # out
     # auto
     direction: str = "auto"
+
+
+class VisitorIdentityUpdate(BaseModel):
+
+    full_name: str
+    national_id: str
+    address: Optional[str] = None
 
 
 # ============================================================
@@ -1828,6 +1852,154 @@ def _filter_visitors_by_date(
 # Visitor Logs
 # ============================================================
 
+_ALLOWED_NATIONAL_ID_IMAGE_TYPES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+}
+
+
+def _ocr_debug_enabled():
+
+    return os.environ.get(
+        "OCR_DEBUG",
+        "false",
+    ).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _masked_national_id(value):
+
+    if not value:
+        return None
+
+    value = str(value)
+
+    if len(value) <= 4:
+        return "*" * len(value)
+
+    return "*" * (len(value) - 4) + value[-4:]
+
+
+@router.post("/visitors/national-id/scan")
+async def scan_visitor_national_id(
+    file: UploadFile = File(...),
+):
+
+    content_type = (
+        file.content_type or ""
+    ).split(";", 1)[0].strip().lower()
+
+    if content_type not in _ALLOWED_NATIONAL_ID_IMAGE_TYPES:
+
+        raise HTTPException(
+            status_code=400,
+            detail="National ID image must be a JPEG or PNG file.",
+        )
+
+    image_bytes = await file.read()
+
+    if not image_bytes:
+
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded image is empty.",
+        )
+
+    try:
+
+        result = await run_in_threadpool(
+            extract_id_data,
+            image_bytes,
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read the uploaded National ID image.",
+        ) from error
+
+    except Exception as error:
+
+        print(
+            "National ID OCR request failed:",
+            type(error).__name__,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="National ID scanning failed. Please try another image.",
+        ) from error
+
+    response_data = dict(result)
+
+    if not _ocr_debug_enabled():
+        response_data.pop("debug", None)
+
+    return {
+        "success": True,
+        "data": response_data,
+    }
+
+
+@router.put("/visitors/{visitor_id}/identity")
+def confirm_visitor_identity(
+    visitor_id: int,
+    payload: VisitorIdentityUpdate,
+):
+
+    full_name = payload.full_name.strip()
+    national_id = normalize_digits(
+        payload.national_id.strip()
+    )
+    address = (
+        payload.address.strip()
+        if payload.address
+        else None
+    )
+
+    if not full_name:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Visitor name is required.",
+        )
+
+    if not is_valid_egyptian_national_id(
+        national_id
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Egyptian National ID.",
+        )
+
+    updated = update_visitor_identity(
+        visitor_id,
+        full_name,
+        national_id,
+        address,
+        identity_verified=True,
+    )
+
+    if updated is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Visitor not found.",
+        )
+
+    return {
+        "status": "updated",
+        "visitor_id": visitor_id,
+        "identity_verified": True,
+    }
+
 @router.get("/visitors")
 def visitors(
 
@@ -1862,11 +2034,23 @@ def visitors(
     )
 
 
+    records = df.to_dict(
+        orient="records"
+    )
+
+    for record in records:
+
+        masked_national_id = _masked_national_id(
+            record.get(
+                "national_id"
+            )
+        )
+        record["national_id"] = masked_national_id
+        record["national_id_masked"] = masked_national_id
+
     return {
 
-        "records": df.to_dict(
-            orient="records"
-        ),
+        "records": records,
 
         "total_all_time": len(
             all_visitors
@@ -2008,6 +2192,24 @@ def export_visitors_xlsx(
 # Visitor Photo URL
 # ============================================================
 
+@router.get("/visitors/{visitor_id}")
+def visitor_detail(
+    visitor_id: int,
+):
+
+    visitor = get_visitor(
+        visitor_id
+    )
+
+    if visitor is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Visitor not found.",
+        )
+
+    return visitor
+
 @router.get(
     "/visitors/{visitor_id}/photo-url"
 )
@@ -2060,6 +2262,12 @@ def visitor_photo_url(
 # ============================================================
 # Dashboard statistics
 # ============================================================
+
+@router.get("/dashboard/presence")
+def dashboard_presence():
+
+    return get_live_presence()
+
 
 @router.get(
     "/dashboard/stats"

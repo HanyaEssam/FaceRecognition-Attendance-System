@@ -692,6 +692,9 @@ def _process_visitor(
             "duration_minutes":
                 duration,
 
+            "duration_seconds":
+                round(duration * 60),
+
             "similarity":
                 float(visitor_score),
         }
@@ -802,6 +805,9 @@ def _process_visitor(
 
         "duration_minutes":
             duration,
+
+        "duration_seconds":
+            round(duration * 60),
 
         "similarity":
             float(visitor_score),

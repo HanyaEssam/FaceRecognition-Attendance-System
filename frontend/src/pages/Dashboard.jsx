@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
-import { getDashboardStats } from "../api";
+import { getDashboardPresence, getDashboardStats } from "../api";
 import {
   Users,
   UserCheck,
@@ -9,6 +10,8 @@ import {
   Clock,
   AlertTriangle,
   TriangleAlert,
+  LogOut,
+  RefreshCw,
 } from "lucide-react";
 
 function StatCard({ label, value, icon: Icon, tone }) {
@@ -35,11 +38,33 @@ function StatCard({ label, value, icon: Icon, tone }) {
 
 function Dashboard() {
   const [stats, setStats] = useState(null);
+  const [presence, setPresence] = useState(null);
+  const [presenceFilter, setPresenceFilter] = useState("all");
   const [error, setError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadDashboard = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const [statsData, presenceData] = await Promise.all([
+        getDashboardStats(),
+        getDashboardPresence(),
+      ]);
+      setStats(statsData);
+      setPresence(presenceData);
+      setError(null);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
-    getDashboardStats().then(setStats).catch((e) => setError(e.message));
-  }, []);
+    loadDashboard();
+    const refreshInterval = window.setInterval(loadDashboard, 30000);
+    return () => window.clearInterval(refreshInterval);
+  }, [loadDashboard]);
 
   if (error) {
     return (
@@ -48,10 +73,95 @@ function Dashboard() {
       </div>
     );
   }
-  if (!stats) return <p>Loading…</p>;
+  if (!stats || !presence) return <p>Loading…</p>;
+
+  const visibleEmployees = presence.employees.filter((employee) => (
+    presenceFilter === "all"
+      ? employee.presence !== "off_schedule"
+      : employee.presence === presenceFilter
+  ));
+
+  const presenceLabels = {
+    inside: "Inside",
+    outside: "Outside",
+    not_arrived: "Not arrived",
+    checked_out: "Checked out",
+    off_schedule: "Off schedule",
+  };
+
+  const presenceTones = {
+    inside: "status-success",
+    outside: "status-warning",
+    not_arrived: "status-danger",
+    checked_out: "status-info",
+    off_schedule: "status-neutral",
+  };
 
   return (
     <div>
+      <section className="live-presence-section">
+        <div className="section-heading live-presence-heading">
+          <div>
+            <h2>Live presence</h2>
+            <p>
+              Updated {presence.generated_at.replace("T", " ")} · refreshes every 30 seconds
+            </p>
+          </div>
+          <button className="btn-secondary" disabled={refreshing} onClick={loadDashboard}>
+            <RefreshCw className={refreshing ? "spin" : ""} size={16} />
+            {refreshing ? "Refreshing" : "Refresh now"}
+          </button>
+        </div>
+
+        <div className="stat-grid live-presence-grid">
+          <StatCard label="Inside now" value={presence.counts.inside} icon={UserCheck} tone="success" />
+          <StatCard label="Outside now" value={presence.counts.outside} icon={Clock} tone="warning" />
+          <StatCard label="Not arrived" value={presence.counts.not_arrived} icon={UserX} tone="danger" />
+          <StatCard label="Checked out" value={presence.counts.checked_out} icon={LogOut} tone="teal" />
+        </div>
+
+        <div className="presence-roster chart-card">
+          <div className="section-heading presence-roster-heading">
+            <div>
+              <h3>Today’s employee roster</h3>
+              <p>{presence.counts.off_schedule} employees are off schedule today.</p>
+            </div>
+            <select value={presenceFilter} onChange={(event) => setPresenceFilter(event.target.value)}>
+              <option value="all">All scheduled employees</option>
+              <option value="inside">Inside</option>
+              <option value="outside">Outside</option>
+              <option value="not_arrived">Not arrived</option>
+              <option value="checked_out">Checked out</option>
+              <option value="off_schedule">Off schedule</option>
+            </select>
+          </div>
+
+          <div className="table-scroll">
+            <table className="data-table presence-table">
+              <thead>
+                <tr>
+                  <th>Employee</th><th>Department</th><th>Presence</th>
+                  <th>Last check in</th><th>Last check out</th><th>Shift</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleEmployees.map((employee) => (
+                  <tr key={employee.employee_id}>
+                    <td><Link to={`/employees/${employee.employee_id}`}>{employee.name}</Link></td>
+                    <td>{employee.department || "—"}</td>
+                    <td><span className={`status-pill ${presenceTones[employee.presence]}`}>{presenceLabels[employee.presence]}</span></td>
+                    <td>{employee.last_check_in || "—"}</td>
+                    <td>{employee.last_check_out || "—"}</td>
+                    <td>{employee.shift_start || "—"}–{employee.shift_end || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {visibleEmployees.length === 0 && <p className="empty-state">No employees in this presence state.</p>}
+        </div>
+      </section>
+
       <div className="stat-grid">
         <StatCard label="Total employees" value={stats.total_employees} icon={Users} tone="accent" />
         <StatCard label="Attended today" value={stats.attended_today} icon={UserCheck} tone="success" />

@@ -2,6 +2,8 @@ fastapi
 uvicorn[standard]
 python-multipart
 python-dotenv
+paddleocr
+paddlepaddle
 opencv-python-headless
 numpy
 pandas

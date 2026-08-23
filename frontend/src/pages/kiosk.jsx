@@ -9,6 +9,7 @@ import { useOutletContext } from "react-router-dom";
 
 import WebcamCapture from "../components/WebcamCapture";
 import { kioskScan } from "../api";
+import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
 
 // Burst capture: instead of one frame per scan, grab a few frames a
 // short delay apart. A person walking past is much more likely to
@@ -66,7 +67,11 @@ const RESULT_LABELS = {
     "Visitor checked in",
 
   visitor_check_out: (result) =>
-    `Visitor checked out after ${result.duration_minutes} minutes`,
+    `Visitor checked out after ${
+      result.duration_seconds != null
+        ? formatDurationSeconds(result.duration_seconds)
+        : formatDurationMinutes(result.duration_minutes)
+    }`,
 
   visitor_too_soon: () =>
     "Visitor is already checked in",

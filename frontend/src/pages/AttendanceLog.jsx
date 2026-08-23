@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getAttendance, getAttendanceSummary, exportCsvUrl, exportXlsxUrl } from "../api";
 import { Search, Download, Printer, RotateCcw } from "lucide-react";
+import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
 
 function AttendanceLog() {
   const [records, setRecords] = useState([]);
@@ -90,14 +91,16 @@ function AttendanceLog() {
         <thead>
           <tr>
             <th>Employee ID</th><th>Employee Name</th><th>Department</th>
-            <th>Date</th><th>Total Working Hours</th>
+            <th>Date</th><th>Total Working Time</th><th>Total Outside Time</th>
           </tr>
         </thead>
         <tbody>
           {summary.map((s, i) => (
             <tr key={i}>
               <td>{s.employee_id}</td><td>{s.name}</td><td>{s.department}</td>
-              <td>{s.date}</td><td>{s.total_work_hours ?? "—"}</td>
+              <td>{s.date}</td>
+              <td>{s.total_work_seconds != null ? formatDurationSeconds(s.total_work_seconds) : formatDurationMinutes(s.total_work_hours != null ? s.total_work_hours * 60 : null)}</td>
+              <td>{s.total_outside_seconds != null ? formatDurationSeconds(s.total_outside_seconds) : formatDurationMinutes(s.total_outside_minutes)}</td>
             </tr>
           ))}
         </tbody>
@@ -111,7 +114,7 @@ function AttendanceLog() {
           <tr>
             <th>Employee ID</th><th>Employee Name</th><th>Department</th><th>Date</th>
             <th>Entry Camera</th><th>Entry Time</th><th>Exit Camera</th><th>Exit Time</th>
-            <th>Status</th><th>Work Hours</th>
+            <th>Status</th><th>Work Time</th><th>Outside Time Before Return</th>
           </tr>
         </thead>
         <tbody>
@@ -120,7 +123,9 @@ function AttendanceLog() {
               <td>{r.employee_id}</td><td>{r.name}</td><td>{r.department}</td><td>{r.date}</td>
               <td>main gate in</td><td>{r.check_in || "—"}</td>
               <td>main gate out</td><td>{r.check_out || "—"}</td>
-              <td>{r.status}</td><td>{r.work_hours ?? "—"}</td>
+              <td>{r.status}</td>
+              <td>{r.work_seconds != null ? formatDurationSeconds(r.work_seconds) : formatDurationMinutes(r.work_hours != null ? r.work_hours * 60 : null)}</td>
+              <td>{r.outside_seconds != null ? formatDurationSeconds(r.outside_seconds) : formatDurationMinutes(r.outside_minutes)}</td>
             </tr>
           ))}
         </tbody>
