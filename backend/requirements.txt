@@ -2,13 +2,16 @@ fastapi
 uvicorn[standard]
 python-multipart
 python-dotenv
+
 paddleocr
 paddlepaddle
-opencv-python-headless
+
 ultralytics-opencv-headless
+
 numpy
 pandas
 openpyxl
+
 psycopg2-binary
 sqlalchemy
 supabase
