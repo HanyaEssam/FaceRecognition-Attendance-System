@@ -5,7 +5,7 @@ python-dotenv
 paddleocr
 paddlepaddle
 opencv-python-headless
-ultralytics
+ultralytics-opencv-headless
 numpy
 pandas
 openpyxl
