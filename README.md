@@ -3,13 +3,12 @@
 Two separate apps that talk over HTTP:
 
 ```
-backend/    FastAPI — all face recognition, liveness, mask detection, database logic
+backend/    FastAPI — face recognition, attendance, visitor, and database logic
 frontend/   React (Vite) — the dashboard UI, calls the backend's REST API
 ```
 
-The Python CV pipeline (YuNet, SFace, liveness, mask heuristic) is **unchanged** from the
-Streamlit version — it's the exact same `db.py` and `face_pipeline.py`, just wrapped in a
-FastAPI HTTP layer instead of a Streamlit script.
+The Python CV pipeline uses YuNet for face detection and SFace for face recognition,
+wrapped in a FastAPI HTTP API.
 
 ---
 
@@ -22,7 +21,7 @@ venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-**Download the three models** (same as before — see the model section below), placing them in `backend/models/`.
+**Download the two face models** described below, placing them in `backend/models/`.
 
 Run the API:
 ```powershell
@@ -67,27 +66,26 @@ Open `http://localhost:5173` in your browser. The frontend expects the backend r
 
 ---
 
-## Models (same three as before)
+## Face-recognition models
 
-1. **YuNet + SFace** — run `python download_models.py` from `backend/` (script carried over from the Streamlit version) or download manually from the OpenCV Zoo.
-2. **Liveness model** — clone `facenox/face-antispoof-onnx`, copy the **non-quantized** `models/best/98.20/best_model.onnx` to `backend/models/face_antispoof_v2.onnx`. Do NOT use the quantized version — it uses an op OpenCV's DNN can't load.
+Run `python download_models.py` from `backend/` to download YuNet and SFace,
+or download them manually from the OpenCV Zoo.
 
-Place all three `.onnx` files in `backend/models/`.
+Place both `.onnx` files in `backend/models/`.
 
 ## What's implemented
 
 - **Dashboard** — total employees, attended/absent today, visitors this month, on-time/late %, most-attending employees & by work hours (bar charts via Recharts), attendance by department
-- **Check In/Out** — live webcam capture, liveness check, face match, mask flag, auto-logs check-in/check-out
-- **Employees** — searchable employee list with dedicated, bookmarkable profile pages. Profiles include editable personal/schedule details, notes, attendance KPIs, daily/weekly/monthly charts, calendar heatmap, employee-scoped exports, exception flags, and audited manual attendance corrections
+- **Check In/Out** — live webcam capture, face match, and automatic check-in/check-out logging
+- **Employees** — searchable employee list with dedicated, bookmarkable profile pages. Profiles include editable personal/schedule details, notes, attendance KPIs, daily/weekly/monthly charts, a calendar heatmap, employee-scoped exports, and exception flags
 - **Add Employee** — 3-photo capture enrollment via browser webcam
 - **Visitors** — anyone detected who isn't a recognized employee is logged here instead of erroring out
 - **Attendance Log** — date range filter, search/department/status filters, CSV/XLSX export, print
-- **Camera toggle bar** — matches the reference layout (main gate in, Vip out, Vip in, Hr out, Hr in, out_camera, main gate out). **Still a UI placeholder** — this POC has one webcam, so these don't route to separate physical cameras yet.
+- **Camera toggle bar** — chooses the logical entrance or exit direction in kiosk mode. The browser still uses one physical webcam.
 
-## Known limitations (same as before, still worth stating to a manager)
-- Liveness detection is single-frame RGB, not true depth — catches most casual spoof attempts, not a determined one with a great photo.
-- Mask detection is a heuristic, not a trained classifier.
-- SQLite is fine for this POC scale, not for production scale.
+## Known limitations
+- Liveness detection is not enabled.
+- The backend requires PostgreSQL through `DATABASE_URL`.
 - Employee profile fields sync manually for now, not yet wired to a real HR system.
 - Historical absence is calculated from each employee's hire/termination dates and configured working weekdays. Public holidays and leave are intentionally not included.
 - Deleting an employee deletes their attendance history too — no undo.
@@ -96,11 +94,11 @@ Place all three `.onnx` files in `backend/models/`.
 ```
 backend/
 ├── main.py              # FastAPI app — all REST endpoints
-├── db.py                 # SQLite schema + attendance/employee/visitor logic (unchanged)
-├── face_pipeline.py       # YuNet + SFace + liveness + mask detection (unchanged)
+├── db.py                 # PostgreSQL attendance/employee/visitor logic
+├── face_pipeline.py       # YuNet + SFace detection and recognition
 ├── download_models.py      # fetches YuNet + SFace automatically
 ├── requirements.txt
-└── models/                 # place the three .onnx files here
+└── models/                 # YuNet and SFace .onnx files
 
 frontend/
 ├── src/

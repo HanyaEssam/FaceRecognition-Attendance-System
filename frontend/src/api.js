@@ -5,8 +5,6 @@ const API_BASE_URL = (
   "http://localhost:8000/api"
 ).replace(/\/+$/, "");
 
-console.log("Backend API URL:", API_BASE_URL);
-
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 60000,
@@ -36,12 +34,6 @@ export const getEmployeeAttendance = (id, params = {}) =>
 
 export const getEmployeeInsights = (id, params = {}) =>
   api.get(`/employees/${id}/attendance/insights`, { params }).then((response) => response.data);
-
-export const getEmployeeAttendanceAudit = (id) =>
-  api.get(`/employees/${id}/attendance/audit`).then((response) => response.data);
-
-export const correctEmployeeAttendance = (employeeId, attendanceId, payload) =>
-  api.put(`/employees/${employeeId}/attendance/${attendanceId}`, payload).then((response) => response.data);
 
 export const employeeAttendanceExportUrl = (id, format, params = {}) => {
   const query = new URLSearchParams(
@@ -129,11 +121,6 @@ export const getDashboardPresence = () =>
     .get("/dashboard/presence")
     .then((response) => response.data);
 
-export const getHealth = () =>
-  api
-    .get("/health")
-    .then((response) => response.data);
-
 export const getPlateDetectorStatus = () =>
   api.get("/plates/status").then((response) => response.data);
 
@@ -143,7 +130,4 @@ export const detectLicensePlates = (file) => {
   return api.post("/plates/detect", formData).then((response) => response.data);
 };
 
-
 export const getVisitorPhotoUrl = (visitorId) => api.get(`/visitors/${visitorId}/photo-url`).then(r => r.data);
-
-export default api;

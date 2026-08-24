@@ -3,17 +3,14 @@ mock_employees.py — inserts a handful of fake employees directly into the
 database, with random (not real-face) embeddings, so you have data to
 work with without needing a webcam for each person.
 
-These employees will show up in the dashboard, Employees page, and can
-have attendance history backfilled by seed_mock_data.py -- but they will
-NEVER match a real face during Check In/Out (their embeddings are random
-noise, not from an actual photo), so they won't cause false positives on
-your live camera.
+These employees will show up in the dashboard and Employees page, but
+they will NEVER match a real face during Check In/Out (their embeddings
+are random noise, not from an actual photo), so they won't cause false
+positives on your live camera.
 
-Run this BEFORE seed_mock_data.py:
+Run with:
     python mock_employees.py
-    python seed_mock_data.py
 """
-import random
 import numpy as np
 from db import init_db, add_employee, get_all_employees
 
@@ -57,7 +54,6 @@ def main():
         print(f"Added '{emp['name']}' ({emp['department']}).")
 
     print(f"\nDone. Added {added} mock employee(s).")
-    print("Now run: python seed_mock_data.py")
 
 
 if __name__ == "__main__":

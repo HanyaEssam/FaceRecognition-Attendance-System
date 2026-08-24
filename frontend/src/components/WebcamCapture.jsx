@@ -168,21 +168,6 @@ const WebcamCapture = forwardRef(function WebcamCapture(
         return canvas.toDataURL("image/jpeg", quality);
       },
 
-      isReady() {
-        return ready;
-      },
-
-      stop() {
-        if (streamRef.current) {
-          streamRef.current
-            .getTracks()
-            .forEach((track) => track.stop());
-
-          streamRef.current = null;
-          setReady(false);
-        }
-      },
-
       getVideoElement() {
         return videoRef.current;
       },

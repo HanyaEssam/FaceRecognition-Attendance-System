@@ -578,17 +578,6 @@ while True:
     if key == ord("q"):
         break
 
-# while True:
-#     ret, frame = cap.read()
-
-#     if not ret:
-#         continue
-
-#     cv2.imshow("Camera", frame)
-
-#     if cv2.waitKey(1) & 0xFF == ord("q"):
-#         break
-
 # ============================================================
 # Cleanup
 # ============================================================

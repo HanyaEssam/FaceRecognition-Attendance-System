@@ -78,14 +78,12 @@ from ocr_service import (
 
 from db import (
     add_employee,
-    correct_attendance,
     delete_employee,
     get_all_employees,
     get_attendance_df,
     get_daily_hours_summary,
     get_employee,
     get_employee_attendance_df,
-    get_employee_audit,
     get_employee_insights,
     get_live_presence,
     get_today_summary,
@@ -328,14 +326,6 @@ class EmployeeProfileUpdate(BaseModel):
     termination_date: Optional[str] = None
     working_days: Optional[str] = None
     notes: Optional[str] = None
-
-
-class AttendanceCorrection(BaseModel):
-
-    date: Optional[str] = None
-    check_in: Optional[str] = None
-    check_out: Optional[str] = None
-    status: Optional[str] = None
 
 
 class KioskScanRequest(BaseModel):
@@ -591,107 +581,6 @@ def employee_attendance_insights(
         start,
         end,
     )
-
-
-@router.get(
-    "/employees/{employee_id}/attendance/audit"
-)
-def employee_attendance_audit(
-    employee_id: int,
-):
-
-    _employee_or_404(employee_id)
-
-    return get_employee_audit(
-        employee_id
-    )
-
-
-@router.put(
-    "/employees/{employee_id}/attendance/{attendance_id}"
-)
-def edit_attendance(
-    employee_id: int,
-    attendance_id: int,
-    payload: AttendanceCorrection,
-):
-
-    _employee_or_404(employee_id)
-
-    fields = {
-        key: getattr(payload, key)
-        for key in payload.model_fields_set
-    }
-
-    if not fields:
-
-        raise HTTPException(
-            status_code=400,
-            detail="No correction fields supplied.",
-        )
-
-    if fields.get("date"):
-
-        try:
-            date.fromisoformat(fields["date"])
-        except ValueError as error:
-            raise HTTPException(
-                status_code=400,
-                detail="Date must use YYYY-MM-DD format.",
-            ) from error
-
-    for key in ("check_in", "check_out"):
-
-        if fields.get(key):
-
-            try:
-                datetime.strptime(fields[key], "%H:%M:%S")
-            except ValueError as error:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"{key} must use HH:MM:SS format.",
-                ) from error
-
-    if fields.get("status") not in {
-        None,
-        "on_time",
-        "late",
-        "returned",
-    }:
-
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "status must be on_time, late, "
-                "or returned."
-            ),
-        )
-
-    if (
-        fields.get("check_in")
-        and fields.get("check_out")
-        and fields["check_out"] < fields["check_in"]
-    ):
-
-        raise HTTPException(
-            status_code=400,
-            detail="check_out cannot be earlier than check_in.",
-        )
-
-    updated = correct_attendance(
-        attendance_id,
-        employee_id,
-        **fields,
-    )
-
-    if updated is None:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Attendance session not found.",
-        )
-
-    return updated
 
 
 @router.get(
@@ -1162,93 +1051,24 @@ def checkin(
     )
 
 
-    frame = decode_image(
-        payload.image
+    result = kiosk_service.process_frame(
+        decode_image(payload.image),
+        camera=payload.camera,
+        direction=direction,
     )
 
-
-    faces = pipeline.detect_faces(
-        frame
-    )
-
-
-    if (
-        faces is None
-        or len(faces) == 0
-    ):
-
-        return {
-
-            "faces_detected": 0,
-
-            "results": [
-
-                {
-                    "result": "no_face",
-                    "message": (
-                        "No face detected. "
-                        "Try again with better lighting."
-                    ),
-                }
-
-            ],
-        }
-
-
-    results = []
-
-
-    # --------------------------------------------------------
-    # Process every face individually
-    # --------------------------------------------------------
-
-    for face_row in faces:
-
-        try:
-
-            result = kiosk_service.process_one_face(
-
-                frame,
-
-                face_row,
-
-                camera=payload.camera,
-
-                requested_direction=direction,
-            )
-
-
-            results.append(
-                result
-            )
-
-
-        except Exception as error:
-
-            print(
-                "Check-in face processing error:",
-                repr(error),
-            )
-
-            results.append({
-
-                "result": "processing_error",
-
-                "message": str(
-                    error
+    if result["faces_detected"] == 0:
+        result["results"] = [
+            {
+                "result": "no_face",
+                "message": (
+                    "No face detected. "
+                    "Try again with better lighting."
                 ),
+            }
+        ]
 
-            })
-
-
-    return {
-
-        "faces_detected": int(
-            len(faces)
-        ),
-
-        "results": results,
-    }
+    return result
 
 
 # ============================================================

@@ -13,7 +13,6 @@ connection pays a full TCP + TLS handshake, which adds up fast when a
 single check-in request can trigger 3-4 separate queries. Pooling reuses
 already-open connections instead.
 """
-import json
 import os
 import psycopg2
 import psycopg2.pool
@@ -121,17 +120,6 @@ def init_db():
     for col, coltype in extra_emp_cols.items():
         c.execute(f"ALTER TABLE employees ADD COLUMN IF NOT EXISTS {col} {coltype}")
     c.execute("""
-        CREATE TABLE IF NOT EXISTS attendance_audit (
-            id SERIAL PRIMARY KEY,
-            attendance_id INTEGER,
-            employee_id INTEGER NOT NULL REFERENCES employees(id),
-            action TEXT NOT NULL,
-            old_values TEXT,
-            new_values TEXT,
-            changed_at TEXT NOT NULL
-        )
-    """)
-    c.execute("""
         UPDATE employees
         SET hire_date = COALESCE(NULLIF(SUBSTRING(enrolled_at FROM 1 FOR 10), ''), CURRENT_DATE::TEXT)
         WHERE hire_date IS NULL
@@ -222,70 +210,6 @@ def get_employee_attendance_df(employee_id, start_date=None, end_date=None):
     if end_date:
         df = df[df["date"] <= end_date]
     return df
-
-
-def get_employee_audit(employee_id):
-    conn = get_conn()
-    c = conn.cursor()
-    c.execute(
-        "SELECT id, attendance_id, action, old_values, new_values, changed_at "
-        "FROM attendance_audit WHERE employee_id=%s ORDER BY id DESC LIMIT 100",
-        (employee_id,),
-    )
-    rows = c.fetchall()
-    c.close()
-    release_conn(conn)
-    return [
-        {
-            "id": row[0], "attendance_id": row[1], "action": row[2],
-            "old_values": json.loads(row[3]) if row[3] else None,
-            "new_values": json.loads(row[4]) if row[4] else None,
-            "changed_at": row[5],
-        }
-        for row in rows
-    ]
-
-
-def correct_attendance(attendance_id, employee_id, **fields):
-    allowed = {"date", "check_in", "check_out", "status"}
-    updates = {key: value for key, value in fields.items() if key in allowed}
-    if not updates:
-        return None
-    conn = get_conn()
-    c = conn.cursor()
-    c.execute(
-        "SELECT id, employee_id, date, check_in, check_out, status FROM attendance "
-        "WHERE id=%s AND employee_id=%s",
-        (attendance_id, employee_id),
-    )
-    row = c.fetchone()
-    if row is None:
-        c.close()
-        release_conn(conn)
-        return None
-    old_values = {
-        "id": row[0], "employee_id": row[1], "date": row[2],
-        "check_in": row[3], "check_out": row[4], "status": row[5],
-    }
-    set_clause = ", ".join(f"{key}=%s" for key in updates)
-    c.execute(
-        f"UPDATE attendance SET {set_clause} WHERE id=%s",
-        (*updates.values(), attendance_id),
-    )
-    new_values = {**old_values, **updates}
-    c.execute(
-        "INSERT INTO attendance_audit "
-        "(attendance_id, employee_id, action, old_values, new_values, changed_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        (
-            attendance_id, employee_id, "manual_correction",
-            json.dumps(old_values), json.dumps(new_values), datetime.now().isoformat(),
-        ),
-    )
-    conn.commit()
-    c.close()
-    release_conn(conn)
-    return new_values
 
 
 def get_open_session(employee_id):
@@ -396,12 +320,6 @@ def _session_seconds(start_time, end_time):
     end = datetime.strptime(end_time, fmt)
     elapsed = int((end - start).total_seconds())
     return elapsed if elapsed >= 0 else None
-
-
-def _session_minutes(start_time, end_time):
-    """Backward-compatible exact duration expressed in minutes."""
-    seconds = _session_seconds(start_time, end_time)
-    return seconds / 60 if seconds is not None else None
 
 
 def _add_session_metrics(df):
@@ -867,7 +785,9 @@ def get_today_summary():
 def delete_employee(employee_id):
     conn = get_conn()
     c = conn.cursor()
-    c.execute("DELETE FROM attendance_audit WHERE employee_id=%s", (employee_id,))
+    c.execute("SELECT to_regclass('public.attendance_audit')")
+    if c.fetchone()[0] is not None:
+        c.execute("DELETE FROM attendance_audit WHERE employee_id=%s", (employee_id,))
     c.execute("DELETE FROM attendance WHERE employee_id=%s", (employee_id,))
     c.execute("DELETE FROM employees WHERE id=%s", (employee_id,))
     conn.commit()
