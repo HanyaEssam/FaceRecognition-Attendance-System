@@ -125,14 +125,15 @@ export const getPlateDetectorStatus = () =>
   api
     .get("/plates/status", {
       params: { _ts: Date.now() },
-      headers: { "Cache-Control": "no-cache" },
     })
     .then((response) => response.data);
 
 export const detectLicensePlates = (file) => {
   const formData = new FormData();
   formData.append("file", file);
-  return api.post("/plates/detect", formData).then((response) => response.data);
+  return api
+    .post("/plates/detect", formData, { timeout: 180000 })
+    .then((response) => response.data);
 };
 
 export const getVisitorPhotoUrl = (visitorId) => api.get(`/visitors/${visitorId}/photo-url`).then(r => r.data);

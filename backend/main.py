@@ -30,6 +30,7 @@ import base64
 import io
 import os
 
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import List, Optional
 
@@ -120,8 +121,17 @@ import plate_service
 # FastAPI
 # ============================================================
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Initialize heavyweight plate models before accepting requests."""
+    plate_service.initialize()
+    yield
+
+
 app = FastAPI(
-    title="Face Recognition Attendance API"
+    title="Face Recognition Attendance API",
+    lifespan=lifespan,
 )
 
 router = APIRouter(
@@ -141,6 +151,7 @@ _frontend_urls = os.environ.get(
 _allow_origins = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "https://face-recognition-attendance-system-topaz.vercel.app",
 ]
 
 

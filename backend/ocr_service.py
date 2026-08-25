@@ -3,6 +3,8 @@ import os
 import re
 import time
 import datetime
+from threading import Lock
+
 import numpy as np
 from paddleocr import PaddleOCR
 
@@ -48,6 +50,17 @@ ocr = PaddleOCR(
 )
 
 print("PaddleOCR loaded.")
+
+# PaddleOCR's predictor is shared by national-ID and license-plate requests.
+# Serialize prediction because a single predictor instance is not guaranteed to
+# be thread-safe when FastAPI runs multiple synchronous jobs concurrently.
+OCR_INFERENCE_LOCK = Lock()
+
+
+def predict_with_ocr(image):
+    """Run the process-wide PaddleOCR instance safely."""
+    with OCR_INFERENCE_LOCK:
+        return ocr.predict(image)
 
 
 # ============================================================
@@ -275,9 +288,7 @@ def run_region_ocr(image):
     if image.size == 0:
         return []
 
-    results = ocr.predict(
-        image
-    )
+    results = predict_with_ocr(image)
 
     items = []
 

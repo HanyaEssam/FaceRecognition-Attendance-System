@@ -51,6 +51,7 @@ function PlateDetection() {
   const displayedImage = result?.annotated_image
     ? `data:image/jpeg;base64,${result.annotated_image}`
     : preview;
+  const detectorReady = status?.detector_loaded ?? status?.model_found;
 
   return (
     <section className="plate-page">
@@ -61,8 +62,8 @@ function PlateDetection() {
           <p>Upload a gate-camera image to detect plates and read Arabic characters.</p>
         </div>
         {status && (
-          <span className={status.model_found ? "model-status ready" : "model-status missing"}>
-            {status.model_found ? "YOLO model ready" : "YOLO model missing"}
+          <span className={detectorReady ? "model-status ready" : "model-status missing"}>
+            {detectorReady ? "YOLO model ready" : "YOLO model missing"}
           </span>
         )}
       </div>
