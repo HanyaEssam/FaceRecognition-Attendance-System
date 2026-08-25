@@ -34,6 +34,13 @@ function PlateDetection() {
     setError("");
     try {
       setResult(await detectLicensePlates(file));
+      // A successful inference proves that the backend found and loaded YOLO,
+      // even if an earlier status response was cached by the browser or host.
+      setStatus((current) => ({
+        ...current,
+        model_found: true,
+        detector_loaded: true,
+      }));
     } catch (requestError) {
       setError(errorMessage(requestError));
     } finally {
