@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
 PLATE_MODEL_PATH = MODELS_DIR / "plate_detector.pt"
 
