@@ -8,6 +8,7 @@ backend/.env
 # Model files -- large binaries, download separately per README
 backend/models/*.onnx
 models/*.pt
+!models/plate_detector.pt
 
 # Node / React
 frontend/node_modules/
