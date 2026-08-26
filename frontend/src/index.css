@@ -263,6 +263,24 @@ a { color: var(--accent); }
   font-size: 0.88rem; font-weight: 400; color: var(--text-primary); background: var(--surface);
 }
 
+.enrollment-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 22px 0 16px; }
+.enrollment-method-option { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text-secondary); text-align: left; cursor: pointer; }
+.enrollment-method-option:hover { border-color: var(--accent); background: var(--accent-soft); }
+.enrollment-method-option.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-hover); box-shadow: 0 0 0 1px var(--accent-line); }
+.enrollment-method-option:disabled { opacity: 0.65; cursor: wait; }
+.enrollment-method-option span { display: flex; flex-direction: column; gap: 3px; }
+.enrollment-method-option strong { color: var(--text-primary); font-size: 0.9rem; }
+.enrollment-method-option small { color: var(--text-muted); font-size: 0.74rem; }
+.employee-enrollment-panel { margin-bottom: 16px; }
+.employee-upload-panel { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+.employee-photo-picker { display: flex; align-items: center; gap: 14px; width: 100%; padding: 18px; border: 1px dashed var(--accent-line); border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent-hover); box-sizing: border-box; cursor: pointer; }
+.employee-photo-picker span { display: flex; flex: 1; flex-direction: column; gap: 4px; }
+.employee-photo-picker strong { color: var(--text-primary); }
+.employee-photo-picker small { color: var(--text-muted); font-size: 0.76rem; }
+.employee-photo-picker input { max-width: 245px; color: var(--text-secondary); font-size: 0.78rem; }
+.employee-photo-picker:has(input:disabled) { opacity: 0.65; cursor: wait; }
+.employee-upload-preview { display: block; width: min(360px, 100%); max-height: 320px; border: 1px solid var(--border); border-radius: var(--radius-md); object-fit: contain; background: var(--surface-sunken); }
+
 .hint {
   color: var(--text-secondary); font-size: 0.85rem; background: var(--surface-sunken);
   border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 14px;
@@ -463,6 +481,9 @@ h3 { font-size: 1.02rem; font-weight: 700; color: var(--text-primary); }
   .identity-file-picker input { margin-left: 0; max-width: 100%; }
   .identity-modal-actions { flex-direction: column-reverse; }
   .identity-modal-actions button { justify-content: center; width: 100%; }
+  .enrollment-methods { grid-template-columns: 1fr; }
+  .employee-photo-picker { align-items: flex-start; flex-direction: column; }
+  .employee-photo-picker input { max-width: 100%; }
   .visitor-toolbar .filter-row, .visitor-toolbar .filter-row label { width: 100%; }
   .visitor-toolbar .filter-row input { flex: 1; min-width: 0; }
   .visitor-toolbar .filter-row button, .visitor-export-actions a { flex: 1; justify-content: center; }
