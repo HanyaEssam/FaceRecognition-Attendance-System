@@ -20,8 +20,17 @@ BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
 PLATE_MODEL_PATH = MODELS_DIR / "plate_detector.pt"
 MAX_IMAGE_DIMENSION = 1920
+MIN_OCR_HEIGHT = 128
+ROTATION_TRIAL_MIN_HEIGHT_RATIO = 0.85
 
-_ARABIC_RE = re.compile(r"[\u0600-\u06ff]")
+_ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
+_DIGIT_RE = re.compile(r"[0-9]")
+_PLATE_CHARACTER_RE = re.compile(r"[\u0600-\u06ff0-9]")
+_ARABIC_DIGIT_TRANSLATION = str.maketrans(
+    "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+    "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9",
+    "01234567890123456789",
+)
 _load_lock = Lock()
 _detector_inference_lock = Lock()
 _detector = None
@@ -84,45 +93,170 @@ def status() -> dict[str, Any]:
     }
 
 
-def _read_text(crop: np.ndarray) -> dict[str, Any]:
-    """Run shared PaddleOCR on one YOLO plate crop and parse Arabic text."""
+def _normalize_plate_fragment(text: str) -> str:
+    """Keep Arabic plate letters and normalize Arabic/Persian digits."""
+    normalized = str(text).translate(_ARABIC_DIGIT_TRANSLATION)
+    return "".join(_PLATE_CHARACTER_RE.findall(normalized))
+
+
+def _group_fragments_into_lines(
+    fragments: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """Group OCR boxes into visual rows, then read each row right-to-left."""
+    lines: list[list[dict[str, Any]]] = []
+
+    for fragment in sorted(fragments, key=lambda item: item["center_y"]):
+        best_line = None
+        best_distance = None
+
+        for line in lines:
+            average_y = sum(item["center_y"] for item in line) / len(line)
+            average_height = sum(item["height"] for item in line) / len(line)
+            distance = abs(fragment["center_y"] - average_y)
+            tolerance = max(8.0, average_height * 0.65)
+
+            if distance <= tolerance and (
+                best_distance is None or distance < best_distance
+            ):
+                best_line = line
+                best_distance = distance
+
+        if best_line is None:
+            lines.append([fragment])
+        else:
+            best_line.append(fragment)
+
+    lines.sort(
+        key=lambda line: sum(item["center_y"] for item in line) / len(line)
+    )
+
+    for line in lines:
+        line.sort(key=lambda item: item["center_x"], reverse=True)
+
+    return lines
+
+
+def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
+    """Run PaddleOCR on one already-oriented crop."""
     height, width = crop.shape[:2]
-    if height < 60:
-        scale = 60 / height
+    if height < MIN_OCR_HEIGHT:
+        scale = MIN_OCR_HEIGHT / height
         crop = cv2.resize(
             crop,
-            (max(1, int(width * scale)), 60),
+            (max(1, round(width * scale)), MIN_OCR_HEIGHT),
             interpolation=cv2.INTER_CUBIC,
         )
 
     results = predict_with_ocr(crop)
-    fragments = []
+    fragments: list[dict[str, Any]] = []
     for result in results or []:
         payload = get_result_payload(result)
         texts = payload.get("rec_texts", [])
         scores = payload.get("rec_scores", [])
         boxes = payload.get("rec_boxes", [])
         for index, text in enumerate(texts):
-            text = str(text).strip()
-            if not text or not _ARABIC_RE.search(text):
+            text = _normalize_plate_fragment(text)
+            if not text:
                 continue
+
             score = float(scores[index]) if index < len(scores) else 0.0
-            x_position = 0.0
+            x1 = float(index)
+            y1 = 0.0
+            x2 = x1 + 1.0
+            y2 = 1.0
+
             if index < len(boxes):
                 box_values = np.asarray(boxes[index]).reshape(-1)
-                if box_values.size:
-                    x_position = float(box_values[0])
-            fragments.append((x_position, text, score))
+                if box_values.size >= 4:
+                    x1, y1, x2, y2 = map(float, box_values[:4])
 
-    fragments.sort(key=lambda item: item[0])
+            fragments.append(
+                {
+                    "text": text,
+                    "score": score,
+                    "center_x": (x1 + x2) / 2,
+                    "center_y": (y1 + y2) / 2,
+                    "height": max(1.0, y2 - y1),
+                }
+            )
+
     if not fragments:
-        return {"text": "", "ocr_confidence": 0.0}
+        return {
+            "text": "",
+            "ocr_confidence": 0.0,
+            "quality_score": 0.0,
+        }
+
+    lines = _group_fragments_into_lines(fragments)
+    line_texts = [
+        " ".join(fragment["text"] for fragment in line)
+        for line in lines
+    ]
+    text = " ".join(line_texts)
+    compact_text = text.replace(" ", "")
+    character_count = len(compact_text)
+    weighted_confidence = sum(
+        fragment["score"] * len(fragment["text"])
+        for fragment in fragments
+    ) / max(
+        1,
+        sum(len(fragment["text"]) for fragment in fragments),
+    )
+    has_letters = bool(_ARABIC_LETTER_RE.search(compact_text))
+    has_digits = bool(_DIGIT_RE.search(compact_text))
+    structure_bonus = 0.15 if has_letters and has_digits else 0.0
+    length_score = min(character_count, 7) / 7
+    quality_score = (
+        weighted_confidence * 0.65
+        + length_score * 0.25
+        + structure_bonus
+    )
+
     return {
-        "text": "".join(item[1] for item in fragments),
-        "ocr_confidence": round(
-            sum(item[2] for item in fragments) / len(fragments),
-            3,
-        ),
+        "text": text,
+        "ocr_confidence": round(weighted_confidence, 3),
+        "quality_score": quality_score,
+    }
+
+
+def _orientation_candidates(
+    crop: np.ndarray,
+) -> list[tuple[str, np.ndarray]]:
+    """Return useful OCR orientations for normal and side-mounted plates."""
+    height, width = crop.shape[:2]
+    candidates = [("original", crop)]
+
+    # A normal Egyptian car plate is much wider than it is tall. A portrait or
+    # near-square crop may be a motorcycle plate mounted 90 degrees in either
+    # direction. Try both rotations and let OCR quality choose the result.
+    if height >= width * ROTATION_TRIAL_MIN_HEIGHT_RATIO:
+        candidates.extend(
+            [
+                (
+                    "counterclockwise",
+                    cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE),
+                ),
+                ("clockwise", cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE)),
+            ]
+        )
+
+    return candidates
+
+
+def _read_text(crop: np.ndarray) -> dict[str, Any]:
+    """OCR a plate in likely orientations and return the strongest reading."""
+    readings = []
+
+    for orientation, oriented_crop in _orientation_candidates(crop):
+        reading = _read_text_once(oriented_crop)
+        reading["orientation"] = orientation
+        readings.append(reading)
+
+    best = max(readings, key=lambda reading: reading["quality_score"])
+    return {
+        "text": best["text"],
+        "ocr_confidence": best["ocr_confidence"],
+        "ocr_orientation": best["orientation"],
     }
 
 

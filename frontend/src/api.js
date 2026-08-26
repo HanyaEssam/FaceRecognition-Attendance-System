@@ -121,13 +121,6 @@ export const getDashboardPresence = () =>
     .get("/dashboard/presence")
     .then((response) => response.data);
 
-export const getPlateDetectorStatus = () =>
-  api
-    .get("/plates/status", {
-      params: { _ts: Date.now() },
-    })
-    .then((response) => response.data);
-
 export const detectLicensePlates = (file) => {
   const formData = new FormData();
   formData.append("file", file);

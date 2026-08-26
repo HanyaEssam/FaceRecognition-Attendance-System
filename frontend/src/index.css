@@ -160,9 +160,6 @@ a { color: var(--accent); }
 .plate-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .plate-heading h2 { margin: 0 0 6px; font-size: 1.45rem; }
 .plate-heading p { margin: 0; color: var(--text-secondary); font-size: .88rem; }
-.model-status { padding: 7px 11px; border-radius: 999px; font-size: .76rem; font-weight: 700; white-space: nowrap; }
-.model-status.ready { color: var(--success); background: var(--success-soft); }
-.model-status.missing { color: var(--danger); background: var(--danger-soft); }
 .plate-grid { display: grid; grid-template-columns: minmax(260px, .7fr) minmax(360px, 1.3fr); gap: 16px; }
 .plate-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); padding: 20px; }
 .plate-upload { display: flex; flex-direction: column; align-items: flex-start; gap: 11px; }
