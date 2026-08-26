@@ -14,6 +14,7 @@ single check-in request can trigger 3-4 separate queries. Pooling reuses
 already-open connections instead.
 """
 import os
+import uuid
 import psycopg2
 import psycopg2.pool
 import numpy as np
@@ -88,6 +89,7 @@ def init_db():
         "check_out": "TEXT",
         "full_name": "TEXT",
         "national_id": "TEXT",
+        "national_id_photo_path": "TEXT",
         "address": "TEXT",
         "identity_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
         "identity_updated_at": "TIMESTAMPTZ",
@@ -859,7 +861,7 @@ def log_visitor_check_out(session_id, camera="main gate out"):
 def get_visitors_df():
     df = pd.read_sql_query(
         "SELECT id, date, check_in, check_out, camera_in, camera_out, "
-        "best_similarity, photo_path, full_name, national_id, address, "
+        "best_similarity, photo_path, national_id_photo_path, full_name, national_id, address, "
         "identity_verified, identity_updated_at::TEXT AS identity_updated_at "
         "FROM visitors ORDER BY date DESC, check_in DESC", _engine
     )
@@ -975,7 +977,8 @@ def get_visitor(visitor_id):
     c.execute(
         """
         SELECT id, date, check_in, check_out, camera_in, camera_out,
-               best_similarity, photo_path, full_name, national_id,
+               best_similarity, photo_path, national_id_photo_path,
+               full_name, national_id,
                address, identity_verified, identity_updated_at::TEXT
         FROM visitors
         WHERE id=%s
@@ -998,6 +1001,7 @@ def get_visitor(visitor_id):
         "camera_out",
         "best_similarity",
         "photo_path",
+        "national_id_photo_path",
         "full_name",
         "national_id",
         "address",
@@ -1025,14 +1029,113 @@ _supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABA
 VISITOR_PHOTOS_BUCKET = "visitor-photos"
 
 
-def upload_visitor_photo(image_bytes: bytes, session_id_hint: str) -> str | None:
+def upload_visitor_photo(
+    image_bytes: bytes,
+    session_id_hint: str,
+    content_type: str = "image/jpeg",
+) -> str | None:
     if _supabase is None:
         return None
-    path = f"{date.today().isoformat()}/{session_id_hint}_{datetime.now().strftime('%H%M%S')}.jpg"
+
+    normalized_content_type = content_type.lower()
+    extension = ".png" if normalized_content_type == "image/png" else ".jpg"
+    storage_content_type = (
+        "image/png" if extension == ".png" else "image/jpeg"
+    )
+    path = (
+        f"{date.today().isoformat()}/{session_id_hint}_"
+        f"{datetime.now().strftime('%H%M%S%f')}_{uuid.uuid4().hex[:8]}"
+        f"{extension}"
+    )
     _supabase.storage.from_(VISITOR_PHOTOS_BUCKET).upload(
-        path, image_bytes, {"content-type": "image/jpeg"}
+        path,
+        image_bytes,
+        {"content-type": storage_content_type},
     )
     return path
+
+
+def _delete_visitor_photo(photo_path: str | None):
+    """Best-effort removal for a visitor photo that is no longer referenced."""
+    if _supabase is None or not photo_path:
+        return
+
+    try:
+        _supabase.storage.from_(VISITOR_PHOTOS_BUCKET).remove([photo_path])
+    except Exception as error:
+        # A stale object should not undo a successful database update.
+        print("Could not remove replaced visitor photo:", type(error).__name__)
+
+
+def replace_visitor_national_id_photo(
+    visitor_id: int,
+    image_bytes: bytes,
+    content_type: str,
+) -> str | None:
+    """Upload an ID scan without replacing the visitor's camera photo."""
+    if _supabase is None:
+        return None
+
+    new_photo_path = upload_visitor_photo(
+        image_bytes,
+        session_id_hint=f"visitor_{visitor_id}_national_id",
+        content_type=content_type,
+    )
+
+    if not new_photo_path:
+        return None
+
+    conn = get_conn()
+    c = conn.cursor()
+    previous_photo_path = None
+
+    try:
+        c.execute(
+            "SELECT national_id_photo_path FROM visitors WHERE id=%s FOR UPDATE",
+            (visitor_id,),
+        )
+        existing = c.fetchone()
+
+        if existing is None:
+            conn.rollback()
+            _delete_visitor_photo(new_photo_path)
+            return None
+
+        previous_photo_path = existing[0]
+        c.execute(
+            """
+            UPDATE visitors
+            SET national_id_photo_path=%s
+            WHERE id=%s
+            """,
+            (new_photo_path, visitor_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        _delete_visitor_photo(new_photo_path)
+        raise
+    finally:
+        c.close()
+        release_conn(conn)
+
+    if previous_photo_path != new_photo_path:
+        _delete_visitor_photo(previous_photo_path)
+
+    return new_photo_path
+
+
+def get_visitor_national_id_photo_path(visitor_id):
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        "SELECT national_id_photo_path FROM visitors WHERE id=%s",
+        (visitor_id,),
+    )
+    row = c.fetchone()
+    c.close()
+    release_conn(conn)
+    return row[0] if row else None
 
 
 def get_visitor_photo_path(visitor_id):

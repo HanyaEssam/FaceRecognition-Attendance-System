@@ -14,6 +14,7 @@ import {
   exportVisitorsCsvUrl,
   exportVisitorsXlsxUrl,
   getVisitor,
+  getVisitorNationalIdPhotoUrl,
   getVisitors,
   getVisitorPhotoUrl,
   scanVisitorNationalId,
@@ -63,6 +64,7 @@ const confidencePercent = (value) =>
 function Visitors() {
   const [data, setData] = useState(null);
   const [loadingPhotoId, setLoadingPhotoId] = useState(null);
+  const [loadingIdPhotoId, setLoadingIdPhotoId] = useState(null);
   const [loadingIdentityId, setLoadingIdentityId] = useState(null);
   const [revealedNationalIds, setRevealedNationalIds] = useState({});
   const [selectedVisitor, setSelectedVisitor] = useState(null);
@@ -104,6 +106,18 @@ function Visitors() {
       alert(error.response?.data?.detail || "Could not load photo.");
     } finally {
       setLoadingPhotoId(null);
+    }
+  };
+
+  const handleViewId = async (visitorId) => {
+    setLoadingIdPhotoId(visitorId);
+    try {
+      const { url } = await getVisitorNationalIdPhotoUrl(visitorId);
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      alert(error.response?.data?.detail || "Could not load the National ID image.");
+    } finally {
+      setLoadingIdPhotoId(null);
     }
   };
 
@@ -161,6 +175,7 @@ function Visitors() {
 
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("visitor_id", String(selectedVisitor.id));
 
     try {
       const response = await scanVisitorNationalId(formData);
@@ -171,6 +186,21 @@ function Visitors() {
         national_id: result.national_id || "",
         address: result.address || "",
       });
+      setSelectedVisitor((current) => ({
+        ...current,
+        national_id_photo_path: response.national_id_photo_path,
+      }));
+      setData((current) => ({
+        ...current,
+        records: current.records.map((visitor) =>
+          visitor.id === selectedVisitor.id
+            ? {
+                ...visitor,
+                national_id_photo_path: response.national_id_photo_path,
+              }
+            : visitor
+        ),
+      }));
     } catch (error) {
       setModalError(
         error.response?.data?.detail ||
@@ -357,8 +387,8 @@ function Visitors() {
                           disabled={loadingIdentityId === visitor.id}
                           aria-label={
                             revealedNationalIds[visitor.id]
-                              ? "Hide full National ID"
-                              : "View full National ID"
+                              ? "Hide National ID number"
+                              : "Show National ID number"
                           }
                         >
                           {revealedNationalIds[visitor.id] ? (
@@ -369,8 +399,8 @@ function Visitors() {
                           {loadingIdentityId === visitor.id
                             ? "Loading…"
                             : revealedNationalIds[visitor.id]
-                              ? "Hide ID"
-                              : "View full ID"}
+                              ? "Hide number"
+                              : "Show number"}
                         </button>
                       )}
                     </span>
@@ -403,15 +433,28 @@ function Visitors() {
                 <td data-label="Actions">
                   <div className="visitor-row-actions">
                     {visitor.photo_path && (
-                    <button
-                      className="btn-link"
-                      onClick={() => handleViewPhoto(visitor.id)}
-                      disabled={loadingPhotoId === visitor.id}
-                    >
-                      {loadingPhotoId === visitor.id
-                        ? "Loading…"
-                        : "View photo"}
-                    </button>
+                      <button
+                        className="btn-link"
+                        type="button"
+                        onClick={() => handleViewPhoto(visitor.id)}
+                        disabled={loadingPhotoId === visitor.id}
+                      >
+                        {loadingPhotoId === visitor.id
+                          ? "Loading…"
+                          : "View photo"}
+                      </button>
+                    )}
+                    {visitor.national_id_photo_path && (
+                      <button
+                        className="btn-link"
+                        type="button"
+                        onClick={() => handleViewId(visitor.id)}
+                        disabled={loadingIdPhotoId === visitor.id}
+                      >
+                        {loadingIdPhotoId === visitor.id
+                          ? "Loading…"
+                          : "View ID"}
+                      </button>
                     )}
                     <button
                       className="btn-secondary visitor-scan-button"

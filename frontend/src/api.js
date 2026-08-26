@@ -137,3 +137,8 @@ export const detectLicensePlates = (file) => {
 };
 
 export const getVisitorPhotoUrl = (visitorId) => api.get(`/visitors/${visitorId}/photo-url`).then(r => r.data);
+
+export const getVisitorNationalIdPhotoUrl = (visitorId) =>
+  api
+    .get(`/visitors/${visitorId}/national-id-photo-url`)
+    .then((response) => response.data);

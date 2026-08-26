@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ImageUp, LoaderCircle, ScanLine } from "lucide-react";
-import { detectLicensePlates, getPlateDetectorStatus } from "../api";
+import { detectLicensePlates } from "../api";
 
 function errorMessage(error) {
   return error?.response?.data?.detail || error?.message || "Plate detection failed.";
@@ -10,13 +10,8 @@ function PlateDetection() {
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
   const [result, setResult] = useState(null);
-  const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    getPlateDetectorStatus().then(setStatus).catch(() => setStatus(null));
-  }, []);
 
   function chooseFile(event) {
     const selected = event.target.files?.[0] || null;
@@ -34,13 +29,6 @@ function PlateDetection() {
     setError("");
     try {
       setResult(await detectLicensePlates(file));
-      // A successful inference proves that the backend found and loaded YOLO,
-      // even if an earlier status response was cached by the browser or host.
-      setStatus((current) => ({
-        ...current,
-        model_found: true,
-        detector_loaded: true,
-      }));
     } catch (requestError) {
       setError(errorMessage(requestError));
     } finally {
@@ -51,8 +39,6 @@ function PlateDetection() {
   const displayedImage = result?.annotated_image
     ? `data:image/jpeg;base64,${result.annotated_image}`
     : preview;
-  const detectorReady = status?.detector_loaded ?? status?.model_found;
-
   return (
     <section className="plate-page">
       <div className="plate-heading">
@@ -61,11 +47,6 @@ function PlateDetection() {
           <h2>License plate detection</h2>
           <p>Upload a gate-camera image to detect plates and read Arabic characters.</p>
         </div>
-        {status && (
-          <span className={detectorReady ? "model-status ready" : "model-status missing"}>
-            {detectorReady ? "YOLO model ready" : "YOLO model missing"}
-          </span>
-        )}
       </div>
 
       <div className="plate-grid">

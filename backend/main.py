@@ -44,6 +44,7 @@ from fastapi import (
     APIRouter,
     FastAPI,
     File,
+    Form,
     HTTPException,
     UploadFile,
 )
@@ -94,6 +95,8 @@ from db import (
     init_db,
     get_visitor_photo_path,
     get_visitor_photo_url,
+    get_visitor_national_id_photo_path,
+    replace_visitor_national_id_photo,
     update_visitor_identity,
     update_employee_profile,
 )
@@ -1757,6 +1760,7 @@ def _masked_national_id(value):
 @router.post("/visitors/national-id/scan")
 async def scan_visitor_national_id(
     file: UploadFile = File(...),
+    visitor_id: int = Form(...),
 ):
 
     content_type = (
@@ -1777,6 +1781,13 @@ async def scan_visitor_national_id(
         raise HTTPException(
             status_code=400,
             detail="The uploaded image is empty.",
+        )
+
+    if get_visitor(visitor_id) is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Visitor not found.",
         )
 
     try:
@@ -1810,9 +1821,38 @@ async def scan_visitor_national_id(
     if not _ocr_debug_enabled():
         response_data.pop("debug", None)
 
+    try:
+
+        national_id_photo_path = await run_in_threadpool(
+            replace_visitor_national_id_photo,
+            visitor_id,
+            image_bytes,
+            content_type,
+        )
+
+    except Exception as error:
+
+        print(
+            "National ID photo save failed:",
+            type(error).__name__,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="The National ID was scanned, but its photo could not be saved.",
+        ) from error
+
+    if not national_id_photo_path:
+
+        raise HTTPException(
+            status_code=503,
+            detail="Visitor ID photo storage is not configured.",
+        )
+
     return {
         "success": True,
         "data": response_data,
+        "national_id_photo_path": national_id_photo_path,
     }
 
 
@@ -2125,6 +2165,43 @@ def visitor_photo_url(
 
         "url": url
 
+    }
+
+
+@router.get(
+    "/visitors/{visitor_id}/national-id-photo-url"
+)
+def visitor_national_id_photo_url(
+    visitor_id: int,
+):
+
+    photo_path = get_visitor_national_id_photo_path(
+        visitor_id
+    )
+
+    if not photo_path:
+
+        raise HTTPException(
+            status_code=404,
+            detail="No scanned National ID is stored for this visitor.",
+        )
+
+    url = get_visitor_photo_url(
+        photo_path
+    )
+
+    if not url:
+
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Could not generate National ID image URL. "
+                "Storage may not be configured."
+            ),
+        )
+
+    return {
+        "url": url
     }
 
 
