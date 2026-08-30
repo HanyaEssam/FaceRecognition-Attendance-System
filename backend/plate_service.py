@@ -22,10 +22,17 @@ PLATE_MODEL_PATH = MODELS_DIR / "plate_detector.pt"
 MAX_IMAGE_DIMENSION = 1920
 MIN_OCR_HEIGHT = 128
 ROTATION_TRIAL_MIN_HEIGHT_RATIO = 0.85
+HEADER_COLOR_MIN_SATURATION = 65
+HEADER_COLOR_MIN_VALUE = 45
+HEADER_COLOR_RATIO = 0.32
+MIN_PLATE_LETTERS = 2
+MAX_PLATE_LETTERS = 3
+MIN_PLATE_DIGITS = 3
+MAX_PLATE_DIGITS = 4
 
 _ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
 _DIGIT_RE = re.compile(r"[0-9]")
-_PLATE_CHARACTER_RE = re.compile(r"[\u0600-\u06ff0-9]")
+_PLATE_CHARACTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d30-9]")
 _ARABIC_DIGIT_TRANSLATION = str.maketrans(
     "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
     "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9",
@@ -99,6 +106,116 @@ def _normalize_plate_fragment(text: str) -> str:
     return "".join(_PLATE_CHARACTER_RE.findall(normalized))
 
 
+def _colored_background_ratio(
+    image: np.ndarray,
+    bounds: tuple[float, float, float, float],
+) -> float:
+    """Estimate whether an OCR box lies on a colored plate header."""
+    height, width = image.shape[:2]
+    x1, y1, x2, y2 = bounds
+    left = min(max(int(np.floor(x1)), 0), width)
+    top = min(max(int(np.floor(y1)), 0), height)
+    right = min(max(int(np.ceil(x2)), 0), width)
+    bottom = min(max(int(np.ceil(y2)), 0), height)
+    region = image[top:bottom, left:right]
+    if region.size == 0:
+        return 0.0
+
+    hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+    colored = (
+        (hsv[:, :, 1] >= HEADER_COLOR_MIN_SATURATION)
+        & (hsv[:, :, 2] >= HEADER_COLOR_MIN_VALUE)
+    )
+    return float(np.mean(colored))
+
+
+def _is_arabic_letter(character: str) -> bool:
+    return bool(_ARABIC_LETTER_RE.fullmatch(character))
+
+
+def _plate_counts(text: str) -> tuple[int, int]:
+    compact = text.replace(" ", "")
+    return (
+        sum(_is_arabic_letter(character) for character in compact),
+        sum(character.isdigit() for character in compact),
+    )
+
+
+def _has_valid_plate_counts(text: str) -> bool:
+    letter_count, digit_count = _plate_counts(text)
+    return (
+        MIN_PLATE_LETTERS <= letter_count <= MAX_PLATE_LETTERS
+        and MIN_PLATE_DIGITS <= digit_count <= MAX_PLATE_DIGITS
+    )
+
+
+def _is_header_fragment(fragment: dict[str, Any]) -> bool:
+    """Identify administrative header text without rejecting real digits."""
+    text = fragment["text"].replace(" ", "")
+    if text == "\u0645\u0635\u0631":
+        return True
+    return (
+        not any(character.isdigit() for character in text)
+        and fragment["colored_ratio"] >= HEADER_COLOR_RATIO
+    )
+
+
+def _build_text_candidate(
+    fragments: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not fragments:
+        return None
+
+    text = " ".join(fragment["text"] for fragment in fragments)
+    compact = text.replace(" ", "")
+    letter_count, digit_count = _plate_counts(compact)
+    confidence = sum(
+        fragment["score"] * len(fragment["text"])
+        for fragment in fragments
+    ) / max(1, sum(len(fragment["text"]) for fragment in fragments))
+    quality = (
+        confidence * 0.55
+        + min(len(compact), 7) / 7 * 0.15
+        + (0.15 if letter_count and digit_count else 0.0)
+        + (0.25 if _has_valid_plate_counts(compact) else 0.0)
+    )
+    return {
+        "text": text,
+        "fragments": fragments,
+        "confidence": confidence,
+        "quality": quality,
+    }
+
+
+def _remove_false_separator_one(text: str) -> str:
+    """Remove a boundary `1` only when it repairs an impossible plate shape."""
+    compact = text.replace(" ", "")
+    letter_count, digit_count = _plate_counts(compact)
+    if not (
+        MIN_PLATE_LETTERS <= letter_count <= MAX_PLATE_LETTERS
+        and digit_count == MAX_PLATE_DIGITS + 1
+    ):
+        return text
+
+    candidates: list[str] = []
+    for index, character in enumerate(compact):
+        if character != "1":
+            continue
+        left = compact[index - 1] if index else ""
+        right = compact[index + 1] if index + 1 < len(compact) else ""
+        touches_group_boundary = (
+            (_is_arabic_letter(left) and right.isdigit())
+            or (left.isdigit() and _is_arabic_letter(right))
+        )
+        if not touches_group_boundary:
+            continue
+        candidate = compact[:index] + compact[index + 1 :]
+        if _has_valid_plate_counts(candidate):
+            candidates.append(candidate)
+
+    return candidates[0] if len(candidates) == 1 else text
+
+
 def _group_fragments_into_lines(
     fragments: list[dict[str, Any]],
 ) -> list[list[dict[str, Any]]]:
@@ -170,6 +287,8 @@ def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
                 if box_values.size >= 4:
                     x1, y1, x2, y2 = map(float, box_values[:4])
 
+            bounds = (x1, y1, x2, y2)
+
             fragments.append(
                 {
                     "text": text,
@@ -177,6 +296,8 @@ def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
                     "center_x": (x1 + x2) / 2,
                     "center_y": (y1 + y2) / 2,
                     "height": max(1.0, y2 - y1),
+                    "width": max(1.0, x2 - x1),
+                    "colored_ratio": _colored_background_ratio(crop, bounds),
                 }
             )
 
@@ -188,28 +309,56 @@ def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
         }
 
     lines = _group_fragments_into_lines(fragments)
-    line_texts = [
-        " ".join(fragment["text"] for fragment in line)
-        for line in lines
-    ]
-    text = " ".join(line_texts)
+    line_candidates = []
+    all_registration_fragments = []
+    for line in lines:
+        # Administrative text such as EGYPT / مصر is printed on a saturated
+        # colored band. Evaluate each OCR box's background instead of cropping
+        # a fixed top percentage of a potentially tilted plate.
+        registration_fragments = [
+            fragment for fragment in line if not _is_header_fragment(fragment)
+        ]
+        all_registration_fragments.extend(registration_fragments)
+
+        # Keep the unfiltered row as a candidate too. Strong yellow lighting
+        # can make the white registration area appear saturated; in that case
+        # plate grammar, rather than color alone, decides which reading wins.
+        for candidate_fragments in (registration_fragments, line):
+            candidate = _build_text_candidate(candidate_fragments)
+            if candidate is not None:
+                line_candidates.append(candidate)
+
+    # Motorcycle registrations are commonly split over multiple stacked rows.
+    # Add a combined candidate so their letters and digits are not discarded by
+    # the single-row path used for ordinary landscape car plates.
+    combined_candidate = _build_text_candidate(all_registration_fragments)
+    if combined_candidate is not None:
+        line_candidates.append(combined_candidate)
+
+    # If color classification was inconclusive, choose one visual row rather
+    # than concatenating the header and registration text.
+    if not line_candidates:
+        for line in lines:
+            candidate = _build_text_candidate(line)
+            if candidate is not None:
+                line_candidates.append(candidate)
+
+    selected = max(line_candidates, key=lambda candidate: candidate["quality"])
+    text = _remove_false_separator_one(selected["text"])
+    fragments = selected["fragments"]
     compact_text = text.replace(" ", "")
     character_count = len(compact_text)
-    weighted_confidence = sum(
-        fragment["score"] * len(fragment["text"])
-        for fragment in fragments
-    ) / max(
-        1,
-        sum(len(fragment["text"]) for fragment in fragments),
-    )
+    weighted_confidence = selected["confidence"]
     has_letters = bool(_ARABIC_LETTER_RE.search(compact_text))
     has_digits = bool(_DIGIT_RE.search(compact_text))
     structure_bonus = 0.15 if has_letters and has_digits else 0.0
+    valid_shape_bonus = 0.25 if _has_valid_plate_counts(compact_text) else 0.0
     length_score = min(character_count, 7) / 7
     quality_score = (
         weighted_confidence * 0.65
-        + length_score * 0.25
+        + length_score * 0.15
         + structure_bonus
+        + valid_shape_bonus
     )
 
     return {
