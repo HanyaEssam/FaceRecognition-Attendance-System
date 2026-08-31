@@ -25,6 +25,8 @@ ROTATION_TRIAL_MIN_HEIGHT_RATIO = 0.85
 HEADER_COLOR_MIN_SATURATION = 65
 HEADER_COLOR_MIN_VALUE = 45
 HEADER_COLOR_RATIO = 0.32
+HEADER_BAND_RATIO = 0.30
+MIN_PLATE_COLOR_RATIO = 0.08
 MIN_PLATE_LETTERS = 2
 MAX_PLATE_LETTERS = 3
 MIN_PLATE_DIGITS = 3
@@ -33,6 +35,16 @@ MAX_PLATE_DIGITS = 4
 _ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
 _DIGIT_RE = re.compile(r"[0-9]")
 _PLATE_CHARACTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d30-9]")
+_PLATE_COLOR_TYPES = {
+    "light_blue": "ملاكي",
+    "yellow": "جمرك",
+    "orange": "أجرة",
+    "red": "نقل",
+    "grey": "أتوبيس عام",
+    "dark_blue": "شرطة",
+    "brown": "تجارية",
+    "green": "هيئة دبلوماسية",
+}
 _ARABIC_DIGIT_TRANSLATION = str.maketrans(
     "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
     "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9",
@@ -127,6 +139,76 @@ def _colored_background_ratio(
         & (hsv[:, :, 2] >= HEADER_COLOR_MIN_VALUE)
     )
     return float(np.mean(colored))
+
+
+def _classify_plate_header(crop: np.ndarray) -> dict[str, Any]:
+    """Classify the colored plate header using rotation-independent edge bands."""
+    height, width = crop.shape[:2]
+    band_h = max(1, round(height * HEADER_BAND_RATIO))
+    band_w = max(1, round(width * HEADER_BAND_RATIO))
+    bands = (
+        crop[:band_h, :], crop[height - band_h :, :],
+        crop[:, :band_w], crop[:, width - band_w :],
+    )
+    color_scores = {color: 0.0 for color in _PLATE_COLOR_TYPES}
+
+    def largest_region_ratio(mask: np.ndarray) -> float:
+        """Ignore isolated colored text/noise and measure the largest solid region."""
+        count, _, stats, _ = cv2.connectedComponentsWithStats(
+            mask.astype(np.uint8), connectivity=8
+        )
+        if count <= 1:
+            return 0.0
+        largest_area = int(stats[1:, cv2.CC_STAT_AREA].max())
+        return largest_area / mask.size
+
+    for band in bands:
+        hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+        hue, saturation, value = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+        chromatic = (saturation >= 45) & (value >= 40)
+        masks = {
+            "red": chromatic & ((hue <= 5) | (hue >= 170)),
+            "brown": chromatic & (hue > 5) & (hue < 22) & (value < 150),
+            "orange": chromatic & (hue > 5) & (hue < 22) & (value >= 150),
+            "yellow": chromatic & (hue >= 22) & (hue < 38),
+            "green": chromatic & (hue >= 38) & (hue < 90),
+            "light_blue": chromatic & (hue >= 90) & (hue <= 135) & (value >= 150),
+            "dark_blue": chromatic & (hue >= 90) & (hue <= 135) & (value < 150),
+            "grey": (saturation < 45) & (value >= 55) & (value <= 200),
+        }
+        for color, mask in masks.items():
+            color_scores[color] = max(
+                color_scores[color], largest_region_ratio(mask)
+            )
+
+    # Grey is deliberately excluded from the first decision. Shadowed white
+    # registration areas have low saturation and can cover more pixels than a
+    # thin colored header, but a genuine connected chromatic band must win.
+    chromatic_scores = {
+        color: score for color, score in color_scores.items() if color != "grey"
+    }
+    ranked_chromatic = sorted(
+        chromatic_scores.items(), key=lambda item: item[1], reverse=True
+    )
+    best_color, best_ratio = ranked_chromatic[0]
+    second_ratio = ranked_chromatic[1][1]
+
+    if best_ratio < MIN_PLATE_COLOR_RATIO:
+        best_color = "grey"
+        best_ratio = color_scores["grey"]
+        second_ratio = 0.0
+
+    if best_ratio < MIN_PLATE_COLOR_RATIO:
+        return {"plate_color": "unknown", "plate_type": "غير معروف", "plate_type_confidence": 0.0}
+
+    evidence = min(1.0, best_ratio / 0.45)
+    separation = max(0.0, (best_ratio - second_ratio) / max(best_ratio, 1e-6))
+    confidence = evidence * 0.7 + separation * 0.3
+    return {
+        "plate_color": best_color,
+        "plate_type": _PLATE_COLOR_TYPES[best_color],
+        "plate_type_confidence": round(confidence, 3),
+    }
 
 
 def _is_arabic_letter(character: str) -> bool:
@@ -525,6 +607,7 @@ def detect(image_bytes: bytes) -> dict[str, Any]:
             except Exception:
                 logger.exception("OCR failed for detected plate %d", box_number)
                 ocr_result = {"text": "", "ocr_confidence": 0.0}
+            plate_type_result = _classify_plate_header(crop)
             plate_ocr_time = time.perf_counter() - ocr_start
             total_ocr_time += plate_ocr_time
             timing_lines.append(
@@ -535,6 +618,7 @@ def detect(image_bytes: bytes) -> dict[str, Any]:
                 "bbox": [x1, y1, x2, y2],
                 "det_confidence": round(float(box.conf[0]), 3),
                 **ocr_result,
+                **plate_type_result,
             }
             plates.append(plate)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), (16, 185, 129), 3)

@@ -91,6 +91,9 @@ def init_db():
     c.execute("CREATE INDEX IF NOT EXISTS plate_logs_detected_at_idx ON plate_logs (detected_at DESC)")
     c.execute("CREATE INDEX IF NOT EXISTS plate_logs_plate_idx ON plate_logs (plate)")
     c.execute("ALTER TABLE plate_logs ADD COLUMN IF NOT EXISTS vehicle_type TEXT NOT NULL DEFAULT 'unknown'")
+    c.execute("ALTER TABLE plate_logs ADD COLUMN IF NOT EXISTS plate_color TEXT NOT NULL DEFAULT 'unknown'")
+    c.execute("ALTER TABLE plate_logs ADD COLUMN IF NOT EXISTS plate_type TEXT NOT NULL DEFAULT 'غير معروف'")
+    c.execute("ALTER TABLE plate_logs ADD COLUMN IF NOT EXISTS plate_type_confidence REAL NOT NULL DEFAULT 0")
     conn.commit()
 
     extra_visitor_cols = {
@@ -156,8 +159,14 @@ def add_plate_logs(plates, image_bytes, image_content_type="image/jpeg"):
     try:
         for plate, result in zip(detected_plates, plates):
             c.execute(
-                "INSERT INTO plate_logs (plate, vehicle_type, image, image_content_type) VALUES (%s, %s, %s, %s) RETURNING id",
-                (plate, result.get("vehicle_type", "unknown"), psycopg2.Binary(image_bytes), image_content_type),
+                """INSERT INTO plate_logs
+                   (plate, vehicle_type, plate_color, plate_type, plate_type_confidence, image, image_content_type)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (
+                    plate, result.get("vehicle_type", "unknown"),
+                    result.get("plate_color", "unknown"), result.get("plate_type", "غير معروف"),
+                    result.get("plate_type_confidence", 0.0), psycopg2.Binary(image_bytes), image_content_type,
+                ),
             )
             ids.append(c.fetchone()[0])
         conn.commit()
@@ -170,7 +179,7 @@ def add_plate_logs(plates, image_bytes, image_content_type="image/jpeg"):
         release_conn(conn)
 
 
-def get_plate_logs_df(start_date=None, end_date=None, search=None, vehicle_type=None):
+def get_plate_logs_df(start_date=None, end_date=None, search=None, vehicle_type=None, plate_type=None):
     clauses = []
     values = []
     if start_date:
@@ -186,11 +195,15 @@ def get_plate_logs_df(start_date=None, end_date=None, search=None, vehicle_type=
     if vehicle_type:
         clauses.append("vehicle_type = %s")
         values.append(vehicle_type)
+    if plate_type:
+        clauses.append("plate_type = %s")
+        values.append(plate_type)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     conn = get_conn()
     try:
         return pd.read_sql_query(
-            f"""SELECT id AS car_id, plate, vehicle_type,
+            f"""SELECT id AS car_id, plate, vehicle_type, plate_color,
+                       plate_type, plate_type_confidence,
                        (detected_at AT TIME ZONE 'Africa/Cairo')::date::text AS date,
                        TO_CHAR(detected_at AT TIME ZONE 'Africa/Cairo', 'HH24:MI:SS') AS entry_time
                 FROM plate_logs {where} ORDER BY detected_at DESC, id DESC""",

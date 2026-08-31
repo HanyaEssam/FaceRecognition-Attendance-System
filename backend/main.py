@@ -409,8 +409,8 @@ async def detect_license_plates(file: UploadFile = File(...)):
 
 
 @router.get("/plates/logs")
-def plate_logs(start_date: Optional[str] = None, end_date: Optional[str] = None, search: Optional[str] = None, vehicle_type: Optional[str] = None):
-    df = get_plate_logs_df(start_date, end_date, search, vehicle_type)
+def plate_logs(start_date: Optional[str] = None, end_date: Optional[str] = None, search: Optional[str] = None, vehicle_type: Optional[str] = None, plate_type: Optional[str] = None):
+    df = get_plate_logs_df(start_date, end_date, search, vehicle_type, plate_type)
     return df.astype(object).where(df.notnull(), None).to_dict(orient="records")
 
 
@@ -423,25 +423,25 @@ def plate_log_image(car_id: int):
     return StreamingResponse(io.BytesIO(image_bytes), media_type=content_type)
 
 
-def _plate_export_df(start_date=None, end_date=None, search=None, vehicle_type=None):
-    df = get_plate_logs_df(start_date, end_date, search, vehicle_type)
+def _plate_export_df(start_date=None, end_date=None, search=None, vehicle_type=None, plate_type=None):
+    df = get_plate_logs_df(start_date, end_date, search, vehicle_type, plate_type)
     if not df.empty:
         df["view_image"] = df["car_id"].map(lambda value: f"/api/plates/logs/{value}/image")
     return df
 
 
 @router.get("/plates/logs/export/csv")
-def export_plate_logs_csv(start_date: Optional[str] = None, end_date: Optional[str] = None, search: Optional[str] = None, vehicle_type: Optional[str] = None):
+def export_plate_logs_csv(start_date: Optional[str] = None, end_date: Optional[str] = None, search: Optional[str] = None, vehicle_type: Optional[str] = None, plate_type: Optional[str] = None):
     buf = io.StringIO()
-    _plate_export_df(start_date, end_date, search, vehicle_type).to_csv(buf, index=False)
+    _plate_export_df(start_date, end_date, search, vehicle_type, plate_type).to_csv(buf, index=False)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=plate_logs.csv"})
 
 
 @router.get("/plates/logs/export/xlsx")
-def export_plate_logs_xlsx(start_date: Optional[str] = None, end_date: Optional[str] = None, search: Optional[str] = None, vehicle_type: Optional[str] = None):
+def export_plate_logs_xlsx(start_date: Optional[str] = None, end_date: Optional[str] = None, search: Optional[str] = None, vehicle_type: Optional[str] = None, plate_type: Optional[str] = None):
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        _plate_export_df(start_date, end_date, search, vehicle_type).to_excel(writer, index=False, sheet_name="Plate Logs")
+        _plate_export_df(start_date, end_date, search, vehicle_type, plate_type).to_excel(writer, index=False, sheet_name="Plate Logs")
     buf.seek(0)
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=plate_logs.xlsx"})
 

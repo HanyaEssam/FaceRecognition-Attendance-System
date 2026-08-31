@@ -84,6 +84,8 @@ function PlateDetection() {
                 <article key={`${plate.bbox.join("-")}-${index}`}>
                   <strong>Plate {index + 1}</strong>
                   <span className="plate-text" dir="rtl">{plate.text || "Text not recognized"}</span>
+                  <span dir="rtl">Plate type: <strong>{plate.plate_type || "غير معروف"}</strong></span>
+                  <span>Type confidence: {Math.round((plate.plate_type_confidence || 0) * 100)}%</span>
                   <span>Detection: {Math.round(plate.det_confidence * 100)}%</span>
                   <span>OCR: {Math.round(plate.ocr_confidence * 100)}%</span>
                   <code>[{plate.bbox.join(", ")}]</code>

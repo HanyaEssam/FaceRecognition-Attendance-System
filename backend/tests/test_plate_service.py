@@ -156,6 +156,35 @@ class PlatePostProcessingTests(unittest.TestCase):
         self.assertNotEqual(result["ocr_orientation"], "original")
         self.assertEqual(result["vehicle_type"], "motorcycle")
 
+    def test_classifies_configured_plate_header_colors(self):
+        samples = {
+            "light_blue": ((255, 170, 50), "ملاكي"),
+            "yellow": ((0, 255, 255), "جمرك"),
+            "orange": ((0, 140, 255), "أجرة"),
+            "red": ((0, 0, 255), "نقل"),
+            "grey": ((140, 140, 140), "أتوبيس عام"),
+            "dark_blue": ((120, 50, 10), "شرطة"),
+            "brown": ((30, 70, 120), "تجارية"),
+            "green": ((0, 180, 0), "هيئة دبلوماسية"),
+        }
+        for expected_color, (bgr, expected_type) in samples.items():
+            with self.subTest(color=expected_color):
+                image = np.full((100, 200, 3), 245, dtype=np.uint8)
+                image[:38, :] = bgr
+                result = plate_service._classify_plate_header(image)
+                self.assertEqual(result["plate_color"], expected_color)
+                self.assertEqual(result["plate_type"], expected_type)
+                self.assertGreater(result["plate_type_confidence"], 0.5)
+
+    def test_yellow_header_outranks_shadowed_grey_registration_area(self):
+        image = np.full((100, 200, 3), 170, dtype=np.uint8)
+        image[:24, :] = (0, 255, 255)
+
+        result = plate_service._classify_plate_header(image)
+
+        self.assertEqual(result["plate_color"], "yellow")
+        self.assertEqual(result["plate_type"], "جمرك")
+
 
 if __name__ == "__main__":
     unittest.main()
