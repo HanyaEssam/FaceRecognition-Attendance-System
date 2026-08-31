@@ -79,6 +79,18 @@ def init_db():
         )
     """)
     c.execute("ALTER TABLE visitors ADD COLUMN IF NOT EXISTS photo_path TEXT")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS plate_logs (
+            id SERIAL PRIMARY KEY,
+            plate TEXT NOT NULL,
+            detected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            image BYTEA NOT NULL,
+            image_content_type TEXT NOT NULL DEFAULT 'image/jpeg'
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS plate_logs_detected_at_idx ON plate_logs (detected_at DESC)")
+    c.execute("CREATE INDEX IF NOT EXISTS plate_logs_plate_idx ON plate_logs (plate)")
+    c.execute("ALTER TABLE plate_logs ADD COLUMN IF NOT EXISTS vehicle_type TEXT NOT NULL DEFAULT 'unknown'")
     conn.commit()
 
     extra_visitor_cols = {
@@ -130,6 +142,75 @@ def init_db():
 
     c.close()
     release_conn(conn)
+
+
+def add_plate_logs(plates, image_bytes, image_content_type="image/jpeg"):
+    """Store one log row per detected plate and return their generated IDs."""
+    detected_plates = [str(plate.get("text") or "").strip() for plate in plates]
+    if not detected_plates:
+        return []
+
+    conn = get_conn()
+    c = conn.cursor()
+    ids = []
+    try:
+        for plate, result in zip(detected_plates, plates):
+            c.execute(
+                "INSERT INTO plate_logs (plate, vehicle_type, image, image_content_type) VALUES (%s, %s, %s, %s) RETURNING id",
+                (plate, result.get("vehicle_type", "unknown"), psycopg2.Binary(image_bytes), image_content_type),
+            )
+            ids.append(c.fetchone()[0])
+        conn.commit()
+        return ids
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        c.close()
+        release_conn(conn)
+
+
+def get_plate_logs_df(start_date=None, end_date=None, search=None, vehicle_type=None):
+    clauses = []
+    values = []
+    if start_date:
+        clauses.append("detected_at::date >= %s::date")
+        values.append(start_date)
+    if end_date:
+        clauses.append("detected_at::date <= %s::date")
+        values.append(end_date)
+    if search:
+        clauses.append("(plate ILIKE %s OR id::text ILIKE %s)")
+        term = f"%{search}%"
+        values.extend([term, term])
+    if vehicle_type:
+        clauses.append("vehicle_type = %s")
+        values.append(vehicle_type)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    conn = get_conn()
+    try:
+        return pd.read_sql_query(
+            f"""SELECT id AS car_id, plate, vehicle_type,
+                       (detected_at AT TIME ZONE 'Africa/Cairo')::date::text AS date,
+                       TO_CHAR(detected_at AT TIME ZONE 'Africa/Cairo', 'HH24:MI:SS') AS entry_time
+                FROM plate_logs {where} ORDER BY detected_at DESC, id DESC""",
+            conn,
+            params=values,
+        )
+    finally:
+        release_conn(conn)
+
+
+def get_plate_log_image(car_id):
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT image, image_content_type FROM plate_logs WHERE id=%s", (car_id,))
+        row = c.fetchone()
+        return (bytes(row[0]), row[1]) if row else None
+    finally:
+        c.close()
+        release_conn(conn)
 
 
 def add_employee(name, department, embedding, shift_start="09:00", shift_end="17:00",

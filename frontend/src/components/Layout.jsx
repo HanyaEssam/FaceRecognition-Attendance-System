@@ -9,6 +9,7 @@ import {
   ContactRound,
   ClipboardList,
   ScanLine,
+  ListVideo,
   Settings,
 } from "lucide-react";
 
@@ -71,6 +72,12 @@ function Layout() {
       to: "/plates",
       label: "Plate Detection",
       icon: ScanLine,
+      end: true,
+    },
+    {
+      to: "/plates/logs",
+      label: "Plates Logs",
+      icon: ListVideo,
     },
     {
       to: "/settings",

@@ -11,6 +11,7 @@ import Visitors from "./pages/Visitors";
 import AttendanceLog from "./pages/AttendanceLog";
 import Settings from "./pages/Settings";
 import PlateDetection from "./pages/PlateDetection";
+import PlateLogs from "./pages/PlateLogs";
 
 function App() {
   return (
@@ -58,6 +59,8 @@ function App() {
             path="plates"
             element={<PlateDetection />}
           />
+
+          <Route path="plates/logs" element={<PlateLogs />} />
 
           <Route
             path="settings"

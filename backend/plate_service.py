@@ -306,6 +306,7 @@ def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
             "text": "",
             "ocr_confidence": 0.0,
             "quality_score": 0.0,
+            "vehicle_type": "unknown",
         }
 
     lines = _group_fragments_into_lines(fragments)
@@ -361,10 +362,27 @@ def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
         + valid_shape_bonus
     )
 
+    selected_lines = _group_fragments_into_lines(fragments)
+    letter_lines = {
+        index for index, line in enumerate(selected_lines)
+        if any(_ARABIC_LETTER_RE.search(item["text"]) for item in line)
+    }
+    digit_lines = {
+        index for index, line in enumerate(selected_lines)
+        if any(_DIGIT_RE.search(item["text"]) for item in line)
+    }
+    if not letter_lines or not digit_lines:
+        vehicle_type = "unknown"
+    elif letter_lines & digit_lines:
+        vehicle_type = "car"
+    else:
+        vehicle_type = "motorcycle"
+
     return {
         "text": text,
         "ocr_confidence": round(weighted_confidence, 3),
         "quality_score": quality_score,
+        "vehicle_type": vehicle_type,
     }
 
 
@@ -402,10 +420,25 @@ def _read_text(crop: np.ndarray) -> dict[str, Any]:
         readings.append(reading)
 
     best = max(readings, key=lambda reading: reading["quality_score"])
+    height, width = crop.shape[:2]
+    has_letters = bool(_ARABIC_LETTER_RE.search(best["text"]))
+    has_digits = bool(_DIGIT_RE.search(best["text"]))
+
+    # Classification must describe the plate in the source image, not the
+    # rotated image used to make OCR readable. A motorcycle plate is commonly
+    # portrait or near-square; rotating it can make its stacked registration
+    # look like one horizontal OCR row and would otherwise misclassify it as a
+    # car. Only apply this shape override when both registration components
+    # were actually recognized.
+    vehicle_type = best["vehicle_type"]
+    if height >= width * ROTATION_TRIAL_MIN_HEIGHT_RATIO and has_letters and has_digits:
+        vehicle_type = "motorcycle"
+
     return {
         "text": best["text"],
         "ocr_confidence": best["ocr_confidence"],
         "ocr_orientation": best["orientation"],
+        "vehicle_type": vehicle_type,
     }
 
 

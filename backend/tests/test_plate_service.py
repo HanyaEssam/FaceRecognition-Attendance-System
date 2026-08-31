@@ -81,6 +81,7 @@ class PlatePostProcessingTests(unittest.TestCase):
 
         self.assertNotIn("مصر", result["text"])
         self.assertEqual(result["text"].replace(" ", ""), "أق6729")
+        self.assertEqual(result["vehicle_type"], "car")
         self.assertLess(
             plate_service._colored_background_ratio(
                 image, (10, 55, 190, 90)
@@ -125,6 +126,35 @@ class PlatePostProcessingTests(unittest.TestCase):
 
         self.assertNotIn("مصر", result["text"])
         self.assertEqual(result["text"].replace(" ", ""), "بس9341")
+        self.assertEqual(result["vehicle_type"], "motorcycle")
+
+    def test_rotated_portrait_plate_stays_motorcycle_after_ocr_rotation(self):
+        image = np.full((180, 100, 3), 245, dtype=np.uint8)
+        original_read_once = plate_service._read_text_once
+
+        def fake_read_once(oriented):
+            if oriented.shape[1] > oriented.shape[0]:
+                return {
+                    "text": "بس 9341",
+                    "ocr_confidence": 0.94,
+                    "quality_score": 1.2,
+                    "vehicle_type": "car",
+                }
+            return {
+                "text": "",
+                "ocr_confidence": 0.0,
+                "quality_score": 0.0,
+                "vehicle_type": "unknown",
+            }
+
+        try:
+            plate_service._read_text_once = fake_read_once
+            result = plate_service._read_text(image)
+        finally:
+            plate_service._read_text_once = original_read_once
+
+        self.assertNotEqual(result["ocr_orientation"], "original")
+        self.assertEqual(result["vehicle_type"], "motorcycle")
 
 
 if __name__ == "__main__":

@@ -129,6 +129,17 @@ export const detectLicensePlates = (file) => {
     .then((response) => response.data);
 };
 
+export const getPlateLogs = (params = {}) =>
+  api.get("/plates/logs", { params }).then((response) => response.data);
+
+export const getPlateLogImageUrl = (carId) =>
+  `${API_BASE_URL}/plates/logs/${carId}/image`;
+
+export const plateLogsExportUrl = (format, params = {}) => {
+  const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value)).toString();
+  return `${API_BASE_URL}/plates/logs/export/${format}${query ? `?${query}` : ""}`;
+};
+
 export const getVisitorPhotoUrl = (visitorId) => api.get(`/visitors/${visitorId}/photo-url`).then(r => r.data);
 
 export const getVisitorNationalIdPhotoUrl = (visitorId) =>
