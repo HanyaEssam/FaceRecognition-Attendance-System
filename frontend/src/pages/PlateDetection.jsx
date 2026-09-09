@@ -87,7 +87,7 @@ function PlateDetection() {
                   <span dir="rtl">Plate type: <strong>{plate.plate_type || "غير معروف"}</strong></span>
                   <span>Type confidence: {Math.round((plate.plate_type_confidence || 0) * 100)}%</span>
                   <span>Detection: {Math.round(plate.det_confidence * 100)}%</span>
-                  <span>OCR: {Math.round(plate.ocr_confidence * 100)}%</span>
+                  <span>Reading source: <strong>{plate.reading_source === "character_reader" ? "Trained plate character model" : "PaddleOCR"}</strong> ({Math.round(plate.ocr_confidence * 100)}%)</span>
                   <code>[{plate.bbox.join(", ")}]</code>
                 </article>
               ))}
