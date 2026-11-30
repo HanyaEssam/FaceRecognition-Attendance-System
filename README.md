@@ -109,6 +109,10 @@ The browser pages use the computer's webcam through `getUserMedia`, so the
 browser asks for camera permission on the Check In/Out, Kiosk and Add
 Employee pages. Camera access needs `https://` or `localhost`.
 
+## Deployment
+
+The backend deploys to Google Cloud Run — see [deploy/README.md](deploy/README.md).
+
 ## What's implemented
 
 - **Dashboard** — live presence (inside / outside / not arrived / checked out), active employees, attended and absent today (absent = scheduled today and not arrived), visitors today and all-time, on-time/late %, most-attending employees by days attended and by work hours, attended days by department
@@ -120,12 +124,6 @@ Employee pages. Camera access needs `https://` or `localhost`.
 - **Attendance Log** — date, name, department and status filters; CSV/XLSX downloads use the same filters; print
 - **Plate Detection / Plates Logs** — upload a vehicle image, read Arabic plates, classify plate type; searchable log with exports
 
-## Known limitations
-- No login: anyone who can reach the API can use every endpoint. Keep it on a trusted network.
-- Liveness detection is not enabled.
-- Shifts that cross midnight are not supported: a session must be closed on the day it started.
-- Historical absence uses hire/termination dates and working weekdays. Public holidays and leave are not included.
-- Deleting an employee deletes their attendance history too — no undo.
 
 ## Project structure
 ```
