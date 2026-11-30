@@ -1,17 +1,26 @@
-fastapi
-uvicorn[standard]
-python-multipart
-python-dotenv
+# Pinned to the versions this project is developed and tested with.
+# Upgrade deliberately (one package at a time) and re-test.
 
-paddleocr
-paddlepaddle
+fastapi==0.141.1
+uvicorn[standard]==0.52.1
+python-multipart==0.0.32
+python-dotenv==1.2.2
 
-ultralytics-opencv-headless
+paddleocr==3.7.0
+paddlepaddle==3.3.1
 
-numpy
-pandas
-openpyxl
+# Headless OpenCV is right for the API server. The camera worker's preview
+# window needs GUI support: on the gate PC, install opencv-python instead
+# (uninstall every other opencv-* package first -- they share the cv2
+# module and override each other). Without it the worker runs with no window.
+ultralytics-opencv-headless==8.4.128
 
-psycopg2-binary
-sqlalchemy
-supabase
+# Timezone database for zoneinfo (APP_TIMEZONE); Windows has none built in.
+tzdata==2026.3
+
+numpy==2.3.5
+pandas==3.0.5
+openpyxl==3.1.5
+
+psycopg2-binary==2.9.12
+supabase==2.31.0

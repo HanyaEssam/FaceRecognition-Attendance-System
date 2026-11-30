@@ -9,7 +9,7 @@ import { useOutletContext } from "react-router-dom";
 
 import WebcamCapture from "../components/WebcamCapture";
 import { kioskScan } from "../api";
-import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
+import { describeScanResult } from "../utils/scanResults";
 
 // Burst capture: instead of one frame per scan, grab a few frames a
 // short delay apart. A person walking past is much more likely to
@@ -27,10 +27,7 @@ const BURST_FRAME_DELAY_MS = 120;
 
 const MOTION_SAMPLE_WIDTH = 64;
 const MOTION_SAMPLE_HEIGHT = 48;
-// Old — remove:
-// const MOTION_THRESHOLD = 18;
-
-// New — per-pixel threshold for "this pixel changed", and what fraction
+// Per-pixel threshold for "this pixel changed", and what fraction
 // of the sampled frame needs to change before we call it motion. Much
 // more sensitive to someone entering from an edge than a single
 // whole-frame average, which dilutes localized movement.
@@ -44,65 +41,18 @@ const MOTION_SCAN_COOLDOWN_MS = 1500; // minimum gap between motion-triggered sc
 // motion loop started, pure frame-differencing would never trigger.
 const FALLBACK_SCAN_INTERVAL_MS = 8000;
 
-const RESULT_LABELS = {
-  check_in: (result) =>
-    `${result.employee_name} checked in — ${result.status}`,
+// Results that are normal while someone stands in front of the kiosk and
+// would only flood the activity list.
+const HIDDEN_RESULTS = new Set([
+  "cooldown",
+  "too_soon",
+  "too_blurry",
+  "face_too_small",
+]);
 
-  check_out: (result) =>
-    `${result.employee_name} checked out`,
-
-  no_check_in: (result) =>
-    `${result.employee_name} has not checked in today`,
-
-  already_done: (result) =>
-    `${result.employee_name} already checked out today`,
-
-  too_soon: (result) =>
-    `${result.employee_name} is already checked in`,
-
-  cooldown: () =>
-    "Person was recently processed",
-
-  visitor_check_in: () =>
-    "Visitor checked in",
-
-  visitor_check_out: (result) =>
-    `Visitor checked out after ${
-      result.duration_seconds != null
-        ? formatDurationSeconds(result.duration_seconds)
-        : formatDurationMinutes(result.duration_minutes)
-    }`,
-
-  visitor_too_soon: () =>
-    "Visitor is already checked in",
-
-  visitor_no_session: () =>
-    "No matching visitor check-in was found",
-
-  spoof_suspected: (result) =>
-    result.message || "Liveness check failed",
-
-  processing_error: (result) =>
-    result.message || "Face processing failed",
-};
-
-const RESULT_TONES = {
-  check_in: "alert-success",
-  check_out: "alert-success",
-
-  visitor_check_in: "alert-info",
-  visitor_check_out: "alert-success",
-
-  no_check_in: "alert-danger",
-  already_done: "alert-info",
-  too_soon: "alert-info",
-  cooldown: "alert-info",
-  visitor_too_soon: "alert-info",
-  visitor_no_session: "alert-danger",
-
-  spoof_suspected: "alert-danger",
-  processing_error: "alert-danger",
-};
+// The same message for the same person is shown at most once per window,
+// e.g. "already checked in" while an employee lingers at the entrance.
+const REPEAT_SUPPRESS_MS = 60000;
 
 function Kiosk() {
   const { selectedCamera } = useOutletContext();
@@ -135,47 +85,35 @@ function Kiosk() {
   const [lastScanTime, setLastScanTime] =
     useState(null);
 
+  // Last time each (result, person) message was shown, for de-duplication.
+  const lastShownRef = useRef(new Map());
+
   const addEvents = useCallback((results) => {
-    const hiddenResults = new Set([
-      "cooldown",
-      "too_soon",
-      "too_blurry",
-    ]);
+    const now = Date.now();
 
-    const meaningfulResults = results.filter(
-      (result) =>
-        !hiddenResults.has(result.result)
-    );
+    const newEvents = results
+      .filter((result) => !HIDDEN_RESULTS.has(result.result))
+      .filter((result) => {
+        const key = `${result.result}|${result.employee_name || result.visitor_id || ""}`;
+        const lastShown = lastShownRef.current.get(key);
+        if (lastShown && now - lastShown < REPEAT_SUPPRESS_MS) {
+          return false;
+        }
+        lastShownRef.current.set(key, now);
+        return true;
+      })
+      .map((result) => ({
+        id: `${now}-${Math.random()}`,
+        time: new Date(now).toLocaleTimeString(),
+        ...describeScanResult(result),
+      }));
 
-    if (meaningfulResults.length === 0) {
+    if (newEvents.length === 0) {
       return;
     }
 
-    const newEvents = meaningfulResults.map(
-      (result) => {
-        const createLabel =
-          RESULT_LABELS[result.result] ||
-          (() =>
-            result.message ||
-            result.result ||
-            "Unknown result");
-
-        return {
-          id: `${Date.now()}-${Math.random()}`,
-          time: new Date().toLocaleTimeString(),
-          text: createLabel(result),
-          tone:
-            RESULT_TONES[result.result] ||
-            "alert-info",
-        };
-      }
-    );
-
     setEvents((previousEvents) =>
-      [...newEvents, ...previousEvents].slice(
-        0,
-        30
-      )
+      [...newEvents, ...previousEvents].slice(0, 30)
     );
   }, []);
 

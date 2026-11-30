@@ -5,9 +5,14 @@ function Settings() {
     <div>
       <p className="hint">
         <Info size={15} />
-        Placeholder page — camera assignment, thresholds, and integration settings will live here.
+        Placeholder page — settings cannot be changed from the dashboard yet.
       </p>
-      <p>Recognition thresholds are configured server-side in <code>face_pipeline.py</code>.</p>
+      <p>
+        Recognition and attendance settings (cooldown, blur threshold, visitor
+        matching, timezone, camera options) are environment variables in{" "}
+        <code>backend/.env</code>. The project README lists all of them with
+        their defaults. Restart the backend after changing them.
+      </p>
     </div>
   );
 }

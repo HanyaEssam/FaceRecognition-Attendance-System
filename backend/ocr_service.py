@@ -1,4 +1,5 @@
 import cv2
+import logging
 import os
 import re
 import time
@@ -7,6 +8,10 @@ from threading import Lock
 
 import numpy as np
 from paddleocr import PaddleOCR
+
+from text_utils import env_flag, normalize_digits
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================
@@ -21,19 +26,14 @@ CARD_HEIGHT = 630
 # lower part = address
 NAME_ADDRESS_SPLIT_RATIO = 0.46
 
-OCR_DEBUG = os.environ.get("OCR_DEBUG", "false").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+OCR_DEBUG = env_flag(os.environ.get("OCR_DEBUG"))
 
 
 # ============================================================
 # LOAD PADDLEOCR
 # ============================================================
 
-print("Loading PaddleOCR...")
+logger.info("Loading PaddleOCR...")
 
 ocr = PaddleOCR(
     text_detection_model_name="PP-OCRv5_mobile_det",
@@ -49,7 +49,7 @@ ocr = PaddleOCR(
     use_textline_orientation=False,
 )
 
-print("PaddleOCR loaded.")
+logger.info("PaddleOCR loaded.")
 
 # PaddleOCR's predictor is shared by national-ID and license-plate requests.
 # Serialize prediction because a single predictor instance is not guaranteed to
@@ -67,27 +67,7 @@ def predict_with_ocr(image):
 # ARABIC DIGIT NORMALIZATION
 # ============================================================
 
-ARABIC_DIGITS = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789"
-)
-
-
-def normalize_digits(text: str):
-    """
-    Convert Arabic/Persian digits to English digits.
-
-    Example:
-        ٣٠٥٠٢١٧٠١٠١٤٠٥
-
-    becomes:
-        30502170101405
-    """
-
-    if not text:
-        return ""
-
-    return text.translate(ARABIC_DIGITS)
+# normalize_digits is imported from text_utils (shared with plate_service).
 
 
 def only_digits(text: str):
@@ -1299,14 +1279,12 @@ def extract_id_data(image_bytes: bytes):
     # Keep request logging privacy-safe. Full OCR values and candidates
     # remain available in the returned debug object for local development.
     if OCR_DEBUG:
-        print(
-            "National ID OCR completed:",
-            f"info={info_time_ms:.0f}ms",
-            f"id={id_time_ms:.0f}ms",
-            f"total={total_time_ms:.0f}ms",
-            "valid=",
+        logger.info(
+            "National ID OCR completed: info=%.0fms id=%.0fms total=%.0fms valid=%s fallback=%s",
+            info_time_ms,
+            id_time_ms,
+            total_time_ms,
             national_id_result["valid"],
-            "fallback=",
             national_id_result["used_fallback"],
         )
 

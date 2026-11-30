@@ -1,43 +1,88 @@
-import { useEffect, useState } from "react";
-import { getAttendance, getAttendanceSummary, exportCsvUrl, exportXlsxUrl } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { getAttendance, getAttendanceSummary, getEmployees, exportCsvUrl, exportXlsxUrl } from "../api";
 import { Search, Download, Printer, RotateCcw } from "lucide-react";
 import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
+import { localDateString } from "../utils/dates";
+
+// Every status log_check_in can record. A fixed list, so the dropdown does
+// not shrink to the values present in the currently filtered rows.
+const STATUSES = [
+  ["on_time", "On time"],
+  ["late", "Late"],
+  ["returned", "Returned"],
+  ["present", "Present"],
+];
+
+const todayFilters = () => ({
+  start_date: localDateString(),
+  end_date: localDateString(),
+  search: "",
+  department: "",
+  status: "",
+});
+
+const EMPTY_FILTERS = { start_date: "", end_date: "", search: "", department: "", status: "" };
+
+// Drop empty values so the API ignores them.
+const toParams = (filters) =>
+  Object.fromEntries(Object.entries(filters).filter(([, value]) => value));
+
+const workTime = (seconds, hours) =>
+  seconds != null
+    ? formatDurationSeconds(seconds)
+    : formatDurationMinutes(hours != null ? hours * 60 : null);
+
+const outsideTime = (seconds, minutes) =>
+  seconds != null ? formatDurationSeconds(seconds) : formatDurationMinutes(minutes);
 
 function AttendanceLog() {
   const [records, setRecords] = useState([]);
   const [summary, setSummary] = useState([]);
-  const [search, setSearch] = useState("");
-  const [department, setDepartment] = useState("");
-  const [status, setStatus] = useState("");
-  const [startDate, setStartDate] = useState(new Date(Date.now()).toISOString().slice(0, 10));
-  const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
+  const [departments, setDepartments] = useState([]);
+  // What the inputs show vs. what the table (and downloads) were loaded with.
+  const [filters, setFilters] = useState(todayFilters);
+  const [applied, setApplied] = useState(todayFilters);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
 
-  const load = () => {
-    getAttendance({
-      start_date: startDate, end_date: endDate,
-      search: search || undefined, department: department || undefined, status: status || undefined,
-    }).then(setRecords);
+  const load = useCallback(async (nextFilters) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = toParams(nextFilters);
+      // The summary endpoint has no status filter and ignores it.
+      const [recordData, summaryData] = await Promise.all([
+        getAttendance(params),
+        getAttendanceSummary(params),
+      ]);
+      setRecords(recordData);
+      setSummary(summaryData);
+      setApplied(nextFilters);
+    } catch (requestError) {
+      setError(requestError.response?.data?.detail || requestError.message || "Could not load attendance.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-    getAttendanceSummary({
-      start_date: startDate, end_date: endDate,
-      search: search || undefined, department: department || undefined,
-    }).then(setSummary);
-  };
+  useEffect(() => {
+    load(todayFilters());
+    // Departments come from the employee list, not from the filtered rows.
+    getEmployees()
+      .then((employees) =>
+        setDepartments([...new Set(employees.map((employee) => employee.department).filter(Boolean))].sort())
+      )
+      .catch(() => setDepartments([]));
+  }, [load]);
+
+  const setFilter = (key) => (event) => setFilters((current) => ({ ...current, [key]: event.target.value }));
 
   const clearFilters = () => {
-    setSearch("");
-    setDepartment("");
-    setStatus("");
-    setStartDate("");
-    setEndDate("");
-    getAttendance({}).then(setRecords);
-    getAttendanceSummary({}).then(setSummary);
+    setFilters(EMPTY_FILTERS);
+    load(EMPTY_FILTERS);
   };
 
-  useEffect(() => { load(); }, []);
-
-  const departments = [...new Set(records.map((r) => r.department).filter(Boolean))];
-  const statuses = [...new Set(records.map((r) => r.status).filter(Boolean))];
+  const exportParams = toParams(applied);
 
   return (
     <div>
@@ -46,12 +91,12 @@ function AttendanceLog() {
 
         <div>
           <div className="filter-row">
-            <label>Start <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} /></label>
-            <label>End <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} /></label>
-            <button className="btn-primary" onClick={load}>
-              <Search size={16} /> Search
+            <label>Start <input type="date" value={filters.start_date} onChange={setFilter("start_date")} /></label>
+            <label>End <input type="date" value={filters.end_date} onChange={setFilter("end_date")} /></label>
+            <button className="btn-primary" onClick={() => load(filters)} disabled={loading}>
+              <Search size={16} /> {loading ? "Loading…" : "Search"}
             </button>
-            <button className="btn-secondary" onClick={clearFilters}>
+            <button className="btn-secondary" onClick={clearFilters} disabled={loading}>
               <RotateCcw size={16} /> Clear filters
             </button>
           </div>
@@ -59,24 +104,29 @@ function AttendanceLog() {
           <div className="filter-row">
             <div className="search-field">
               <Search size={15} />
-              <input placeholder="Search by employee name" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input
+                placeholder="Search by employee name"
+                value={filters.search}
+                onChange={setFilter("search")}
+                onKeyDown={(event) => event.key === "Enter" && load(filters)}
+              />
             </div>
-            <select value={department} onChange={(e) => setDepartment(e.target.value)}>
+            <select value={filters.department} onChange={setFilter("department")}>
               <option value="">All departments</option>
               {departments.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select value={filters.status} onChange={setFilter("status")}>
               <option value="">All statuses</option>
-              {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
+              {STATUSES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </div>
         </div>
 
         <div className="action-row" style={{ margin: 0 }}>
-          <a className="btn-secondary" href={exportCsvUrl()}>
+          <a className="btn-secondary" href={exportCsvUrl(exportParams)}>
             <Download size={16} /> Download CSV
           </a>
-          <a className="btn-secondary" href={exportXlsxUrl()}>
+          <a className="btn-secondary" href={exportXlsxUrl(exportParams)}>
             <Download size={16} /> Download XLSX
           </a>
           <button className="btn-secondary" onClick={() => window.print()}>
@@ -84,6 +134,8 @@ function AttendanceLog() {
           </button>
         </div>
       </div>
+
+      {error && <div className="alert alert-danger">Could not load attendance: {error}</div>}
 
       {/* Daily Hours Summary Table */}
       <h3 style={{ marginBottom: 8 }}>Daily Hours Summary</h3>
@@ -95,17 +147,17 @@ function AttendanceLog() {
           </tr>
         </thead>
         <tbody>
-          {summary.map((s, i) => (
-            <tr key={i}>
+          {summary.map((s) => (
+            <tr key={`${s.employee_id}-${s.date}`}>
               <td>{s.employee_id}</td><td>{s.name}</td><td>{s.department}</td>
               <td>{s.date}</td>
-              <td>{s.total_work_seconds != null ? formatDurationSeconds(s.total_work_seconds) : formatDurationMinutes(s.total_work_hours != null ? s.total_work_hours * 60 : null)}</td>
-              <td>{s.total_outside_seconds != null ? formatDurationSeconds(s.total_outside_seconds) : formatDurationMinutes(s.total_outside_minutes)}</td>
+              <td>{workTime(s.total_work_seconds, s.total_work_hours)}</td>
+              <td>{outsideTime(s.total_outside_seconds, s.total_outside_minutes)}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {summary.length === 0 && <p style={{ marginBottom: 24, color: "var(--text-muted)" }}>No summary data for this filter.</p>}
+      {!error && summary.length === 0 && <p style={{ marginBottom: 24, color: "var(--text-muted)" }}>No summary data for this filter.</p>}
 
       {/* All Sessions / Logs Table */}
       <h3 style={{ marginBottom: 8 }}>All Check-In / Check-Out Logs</h3>
@@ -118,20 +170,21 @@ function AttendanceLog() {
           </tr>
         </thead>
         <tbody>
-          {records.map((r, i) => (
-            <tr key={i}>
+          {records.map((r) => (
+            <tr key={r.attendance_id}>
               <td>{r.employee_id}</td><td>{r.name}</td><td>{r.department}</td><td>{r.date}</td>
-              <td>main gate in</td><td>{r.check_in || "—"}</td>
-              <td>main gate out</td><td>{r.check_out || "—"}</td>
+              {/* Sessions recorded before cameras were stored show "—". */}
+              <td>{r.camera_in || "—"}</td><td>{r.check_in || "—"}</td>
+              <td>{r.camera_out || "—"}</td><td>{r.check_out || "—"}</td>
               <td>{r.status}</td>
-              <td>{r.work_seconds != null ? formatDurationSeconds(r.work_seconds) : formatDurationMinutes(r.work_hours != null ? r.work_hours * 60 : null)}</td>
-              <td>{r.outside_seconds != null ? formatDurationSeconds(r.outside_seconds) : formatDurationMinutes(r.outside_minutes)}</td>
+              <td>{workTime(r.work_seconds, r.work_hours)}</td>
+              <td>{outsideTime(r.outside_seconds, r.outside_minutes)}</td>
             </tr>
           ))}
         </tbody>
       </table>
 
-      {records.length === 0 && <p style={{ marginTop: "16px", color: "var(--text-muted)" }}>No attendance records for this filter.</p>}
+      {!error && records.length === 0 && <p style={{ marginTop: "16px", color: "var(--text-muted)" }}>No attendance records for this filter.</p>}
     </div>
   );
 }

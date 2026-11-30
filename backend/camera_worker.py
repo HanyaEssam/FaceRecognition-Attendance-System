@@ -146,7 +146,16 @@ if os.environ.get(CHILD_WORKER_FLAG) != "1":
         )
 
 
+import logging
+
 import cv2
+
+# kiosk_service/db report through logging; show it in this console.
+# LOG_LEVEL=DEBUG also prints per-step timings.
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format=f"%(asctime)s %(levelname)s [{os.environ.get('CAMERA_NAME', 'camera')}] %(message)s",
+)
 
 from db import init_db
 
@@ -316,24 +325,36 @@ if cap is None:
     )
 
 
-# Keep the entrance and exit previews small enough to sit
-# beside one another on the same monitor.
-cv2.namedWindow(
-    WINDOW_NAME,
-    cv2.WINDOW_NORMAL,
-)
+def open_preview_window():
+    """
+    Create the preview window. Returns False when previews are disabled
+    (CAMERA_PREVIEW=false) or when this OpenCV build has no GUI support
+    (e.g. opencv-python-headless) -- the worker then keeps recording
+    attendance without a window instead of crashing.
+    """
 
-cv2.resizeWindow(
-    WINDOW_NAME,
-    PREVIEW_WIDTH,
-    PREVIEW_HEIGHT,
-)
+    if os.environ.get("CAMERA_PREVIEW", "true").strip().lower() in {"0", "false", "no", "off"}:
+        print("Preview window disabled (CAMERA_PREVIEW=false).")
+        return False
 
-cv2.moveWindow(
-    WINDOW_NAME,
-    WINDOW_X,
-    0,
-)
+    try:
+        # Keep the entrance and exit previews small enough to sit
+        # beside one another on the same monitor.
+        cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(WINDOW_NAME, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+        cv2.moveWindow(WINDOW_NAME, WINDOW_X, 0)
+    except cv2.error as error:
+        print(
+            "WARNING: OpenCV has no GUI support, running without a preview "
+            "window. Install opencv-python (not -headless) to see it. "
+            f"Details: {error.msg if hasattr(error, 'msg') else error}"
+        )
+        return False
+
+    return True
+
+
+SHOW_PREVIEW = open_preview_window()
 
 
 # ============================================================
@@ -433,127 +454,48 @@ print(
 
 print(
     "Press Q in the camera window to stop."
+    if SHOW_PREVIEW
+    else "Press Ctrl+C to stop."
 )
 
 print()
 
 
-while True:
+def process_sampled_frame(frame):
+    """Run recognition on one frame and return the results to draw."""
 
-    # --------------------------------------------------------
-    # Read frame
-    # --------------------------------------------------------
+    print()
+    print("Processing frame:", frame.shape)
 
-    ret, frame = cap.read()
-
-    if not ret:
-
-        print(
-            "Lost RTSP frame. Reconnecting..."
+    try:
+        result = kiosk_service.process_frame(
+            frame,
+            camera=CAMERA_NAME,
+            direction=CAMERA_DIRECTION,
         )
+    except Exception as error:
+        print("PROCESSING ERROR:", repr(error))
+        return []
 
-        cap.release()
+    results = result.get("results", [])
+    print("Faces detected:", result.get("faces_detected", 0))
 
-        time.sleep(2)
+    # Print every result during testing.
+    for item in results:
+        print("AI RESULT:", item)
 
-        cap = open_camera()
+    return results
 
-        if cap is None:
 
-            print(
-                "Reconnect failed. "
-                "Trying again..."
-            )
-
-            time.sleep(3)
-
-        continue
-
-    # --------------------------------------------------------
-    # Frame sampling
-    # --------------------------------------------------------
-
-    current_time = time.time()
-
-    if (
-        current_time
-        - last_process_time
-        >= PROCESS_INTERVAL
-    ):
-
-        last_process_time = (
-            current_time
-        )
-
-        print()
-        print(
-            "Processing frame:",
-            frame.shape,
-        )
-
-        try:
-
-            result = (
-                kiosk_service.process_frame(
-                    frame,
-                    camera=CAMERA_NAME,
-                    direction=CAMERA_DIRECTION,
-                )
-            )
-
-            latest_results = (
-                result.get(
-                    "results",
-                    [],
-                )
-            )
-
-            print(
-                "Faces detected:",
-                result.get(
-                    "faces_detected",
-                    0,
-                ),
-            )
-
-            # Print every result during testing.
-            for item in latest_results:
-
-                print(
-                    "AI RESULT:",
-                    item,
-                )
-
-        except Exception as error:
-
-            print(
-                "PROCESSING ERROR:",
-                repr(error),
-            )
-
-            latest_results = []
-
-    # --------------------------------------------------------
-    # Draw latest results
-    # --------------------------------------------------------
+def show_preview(frame, results):
+    """Draw results on a copy of the frame. Returns False when Q is pressed."""
 
     preview = frame.copy()
-
-    draw_results(
-        preview,
-        latest_results,
-    )
-
-    # --------------------------------------------------------
-    # Display mode
-    # --------------------------------------------------------
+    draw_results(preview, results)
 
     cv2.putText(
         preview,
-        (
-            f"Camera: {CAMERA_NAME} | "
-            f"Mode: {CAMERA_DIRECTION.upper()}"
-        ),
+        f"Camera: {CAMERA_NAME} | Mode: {CAMERA_DIRECTION.upper()}",
         (20, 35),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.8,
@@ -561,31 +503,52 @@ while True:
         2,
     )
 
-    # --------------------------------------------------------
-    # Show preview
-    # --------------------------------------------------------
+    cv2.imshow(WINDOW_NAME, preview)
 
-    cv2.imshow(
-        WINDOW_NAME,
-        preview,
-    )
+    return (cv2.waitKey(1) & 0xFF) != ord("q")
 
-    key = (
-        cv2.waitKey(1)
-        & 0xFF
-    )
 
-    if key == ord("q"):
-        break
+try:
+    while True:
 
-# ============================================================
-# Cleanup
-# ============================================================
+        # Reconnect while the stream is unavailable. A failed reconnect
+        # leaves cap as None, so it must never be read from directly.
+        if cap is None:
+            cap = open_camera()
+            if cap is None:
+                print("Reconnect failed. Trying again...")
+                time.sleep(3)
+                continue
 
-cap.release()
+        ret, frame = cap.read()
 
-cv2.destroyAllWindows()
+        if not ret:
+            print("Lost RTSP frame. Reconnecting...")
+            cap.release()
+            cap = None
+            time.sleep(2)
+            continue
 
-print(
-    "Camera worker stopped."
-)
+        current_time = time.time()
+
+        if current_time - last_process_time >= PROCESS_INTERVAL:
+            last_process_time = current_time
+            latest_results = process_sampled_frame(frame)
+
+        if SHOW_PREVIEW and not show_preview(frame, latest_results):
+            break
+
+except KeyboardInterrupt:
+    pass
+
+finally:
+    # ========================================================
+    # Cleanup
+    # ========================================================
+    if cap is not None:
+        cap.release()
+
+    if SHOW_PREVIEW:
+        cv2.destroyAllWindows()
+
+    print("Camera worker stopped.")

@@ -5,6 +5,14 @@ const API_BASE_URL = (
   "http://localhost:8000/api"
 ).replace(/\/+$/, "");
 
+// Build "<base><path>?a=1&b=2", dropping empty values.
+const urlWithQuery = (path, params = {}) => {
+  const query = new URLSearchParams(
+    Object.entries(params).filter(([, value]) => value)
+  ).toString();
+  return `${API_BASE_URL}${path}${query ? `?${query}` : ""}`;
+};
+
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 60000,
@@ -35,12 +43,8 @@ export const getEmployeeAttendance = (id, params = {}) =>
 export const getEmployeeInsights = (id, params = {}) =>
   api.get(`/employees/${id}/attendance/insights`, { params }).then((response) => response.data);
 
-export const employeeAttendanceExportUrl = (id, format, params = {}) => {
-  const query = new URLSearchParams(
-    Object.entries(params).filter(([, value]) => value)
-  ).toString();
-  return `${API_BASE_URL}/employees/${id}/attendance/export/${format}${query ? `?${query}` : ""}`;
-};
+export const employeeAttendanceExportUrl = (id, format, params = {}) =>
+  urlWithQuery(`/employees/${id}/attendance/export/${format}`, params);
 
 export const checkIn = (payload) =>
   api
@@ -62,21 +66,22 @@ export const kioskScan = (payload) =>
     .post("/kiosk/scan", payload)
     .then((response) => response.data);
 
-export const getAttendance = (params = {}) => 
+export const getAttendance = (params = {}) =>
   api
     .get("/attendance", { params })
     .then(r => r.data);
 
-export const getAttendanceSummary = (params = {}) => 
+export const getAttendanceSummary = (params = {}) =>
   api
     .get("/attendance/summary", { params })
     .then(r => r.data);
 
-export const exportCsvUrl = () =>
-  `${API_BASE_URL}/attendance/export/csv`;
+// Pass the same filters as getAttendance so the file matches the table.
+export const exportCsvUrl = (params = {}) =>
+  urlWithQuery("/attendance/export/csv", params);
 
-export const exportXlsxUrl = () =>
-  `${API_BASE_URL}/attendance/export/xlsx`;
+export const exportXlsxUrl = (params = {}) =>
+  urlWithQuery("/attendance/export/xlsx", params);
 
 export const getVisitors = (params = {}) =>
   api
@@ -98,12 +103,8 @@ export const updateVisitorIdentity = (visitorId, payload) =>
     .put(`/visitors/${visitorId}/identity`, payload)
     .then((response) => response.data);
 
-const visitorExportUrl = (format, params = {}) => {
-  const query = new URLSearchParams(
-    Object.entries(params).filter(([, value]) => value)
-  ).toString();
-  return `${API_BASE_URL}/visitors/export/${format}${query ? `?${query}` : ""}`;
-};
+const visitorExportUrl = (format, params = {}) =>
+  urlWithQuery(`/visitors/export/${format}`, params);
 
 export const exportVisitorsCsvUrl = (params = {}) =>
   visitorExportUrl("csv", params);
@@ -135,10 +136,8 @@ export const getPlateLogs = (params = {}) =>
 export const getPlateLogImageUrl = (carId) =>
   `${API_BASE_URL}/plates/logs/${carId}/image`;
 
-export const plateLogsExportUrl = (format, params = {}) => {
-  const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value)).toString();
-  return `${API_BASE_URL}/plates/logs/export/${format}${query ? `?${query}` : ""}`;
-};
+export const plateLogsExportUrl = (format, params = {}) =>
+  urlWithQuery(`/plates/logs/export/${format}`, params);
 
 export const getVisitorPhotoUrl = (visitorId) => api.get(`/visitors/${visitorId}/photo-url`).then(r => r.data);
 

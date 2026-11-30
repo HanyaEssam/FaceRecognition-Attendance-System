@@ -14,14 +14,10 @@ import {
   getEmployeeInsights, updateEmployee,
 } from "../api";
 import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
+import { localDateString as formatDate } from "../utils/dates";
 
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const PIE_COLORS = { "On time": "#148A4A", Late: "#B4650A", Present: "#2A5CE0", Absent: "#C5301F" };
-
-const formatDate = (value) => {
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
 
 const today = () => formatDate(new Date());
 
