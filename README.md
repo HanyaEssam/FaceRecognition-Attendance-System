@@ -124,12 +124,6 @@ The backend deploys to Google Cloud Run — see [deploy/README.md](deploy/README
 - **Attendance Log** — date, name, department and status filters; CSV/XLSX downloads use the same filters; print
 - **Plate Detection / Plates Logs** — upload a vehicle image, read Arabic plates, classify plate type; searchable log with exports
 
-## Known limitations
-- No login: anyone who can reach the API can use every endpoint. Keep it on a trusted network.
-- Liveness detection is not enabled.
-- Shifts that cross midnight are not supported: a session must be closed on the day it started.
-- Historical absence uses hire/termination dates and working weekdays. Public holidays and leave are not included.
-- Deleting an employee deletes their attendance history too — no undo.
 
 ## Project structure
 ```
