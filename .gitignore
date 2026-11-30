@@ -4,6 +4,7 @@ backend/__pycache__/
 backend/**/__pycache__/
 backend/*.db
 backend/.env
+backend/tests/plate_samples/
 
 # Model files: the four models in backend/models/ ARE committed on purpose
 # (see README "Models"). Ignore anything else, e.g. training outputs.
