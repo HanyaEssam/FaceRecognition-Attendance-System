@@ -29,8 +29,43 @@ ROTATION_TRIAL_MIN_HEIGHT_RATIO = 0.85
 HEADER_COLOR_MIN_SATURATION = 65
 HEADER_COLOR_MIN_VALUE = 45
 HEADER_COLOR_RATIO = 0.32
-HEADER_BAND_RATIO = 0.30
-MIN_PLATE_COLOR_RATIO = 0.08
+
+# ---- Plate type (header colour) --------------------------------------------
+# Thresholds below were measured on the labelled photos in
+# tests/plate_samples (13 plates: light blue, dark blue, orange, red).
+#
+# The registration area of every Egyptian plate is white, so its colour in the
+# photo is the colour of the light. Dividing it out removes e.g. the orange
+# cast of sodium street lamps; the gains are limited so a dirty plate cannot
+# produce extreme colours. Brightness is then scaled so the white reads 230,
+# which makes the header's brightness comparable between day and night.
+WHITE_BALANCE_GAIN_LIMITS = (0.6, 2.5)
+WHITE_TARGET_VALUE = 230.0
+WHITE_SCALE_LIMITS = (0.5, 4.0)
+# A header row is one where at least this share of pixels is clearly coloured.
+HEADER_MIN_SATURATION = 70
+HEADER_MIN_VALUE = 35
+HEADER_ROW_MIN_COLOURED = 0.35
+# The header sits in the top part of an upright plate (measured 27-43% tall).
+HEADER_SEARCH_RATIO = 0.55
+MIN_HEADER_BAND_RATIO = 0.08
+# Light vs dark blue (ملاكي vs شرطة). After normalisation, police headers
+# measured brightness 97-152 with saturation 124-150; private headers
+# brightness 143-252, and the darkest private one (night) saturation 197.
+# Dark blue: brightness below 130, or below 165 while not strongly coloured.
+DARK_BLUE_MAX_VALUE = 130
+DARK_BLUE_SOFT_MAX_VALUE = 165
+DARK_BLUE_SOFT_MAX_SATURATION = 160
+# Brown (تجارية) headers are a dull tan: the same hue as customs yellow
+# (16-18) but far less colourful. Measured saturation: brown 73-100, orange
+# 150-167, customs yellow 205-213.
+BROWN_MAX_SATURATION = 130
+# A grey (bus) header is a low-saturation band clearly darker than the white.
+GREY_MAX_SATURATION = 50
+GREY_VALUE_RATIO_RANGE = (0.30, 0.85)
+GREY_MIN_BAND_RATIO = 0.12
+# Below this confidence the type is reported as unknown instead of guessed.
+MIN_PLATE_TYPE_CONFIDENCE = 0.45
 MIN_PLATE_LETTERS = 2
 MAX_PLATE_LETTERS = 3
 MIN_PLATE_DIGITS = 3
@@ -66,6 +101,14 @@ ZERO_DOT_MIN_SIZE_RATIO = 0.2
 _ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
 _DIGIT_RE = re.compile(r"[0-9]")
 _PLATE_CHARACTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d30-9]")
+_ARABIC_INDIC_DIGIT_RE = re.compile(r"[\u0660-\u0669\u06f0-\u06f9]")
+_ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06ff]")
+_LATIN_RE = re.compile(r"[A-Za-z0-9]")
+
+
+def _is_latin_only(text: str) -> bool:
+    """True for OCR text written in Latin letters/digits with no Arabic."""
+    return bool(_LATIN_RE.search(text)) and not _ARABIC_SCRIPT_RE.search(text)
 _PLATE_COLOR_TYPES = {
     "light_blue": "ملاكي",
     "yellow": "جمرك",
@@ -76,6 +119,7 @@ _PLATE_COLOR_TYPES = {
     "brown": "تجارية",
     "green": "هيئة دبلوماسية",
 }
+_UNKNOWN_PLATE_TYPE = "غير معروف"
 _ARABIC_DIGIT_TRANSLATION = str.maketrans(
     "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
     "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9",
@@ -280,74 +324,192 @@ def _colored_background_ratio(
     return float(np.mean(colored))
 
 
-def _classify_plate_header(crop: np.ndarray) -> dict[str, Any]:
-    """Classify the colored plate header using rotation-independent edge bands."""
-    height, width = crop.shape[:2]
-    band_h = max(1, round(height * HEADER_BAND_RATIO))
-    band_w = max(1, round(width * HEADER_BAND_RATIO))
-    bands = (
-        crop[:band_h, :], crop[height - band_h :, :],
-        crop[:, :band_w], crop[:, width - band_w :],
+def _white_balance(plate: np.ndarray) -> np.ndarray:
+    """Remove the light's colour cast using the plate's white registration area.
+
+    `plate` must be upright: the white area is taken from its lower half,
+    using the brighter pixels so the black characters are ignored.
+    """
+    height, width = plate.shape[:2]
+    margin = width // 10
+    body = plate[height // 2 :, margin : max(margin + 1, width - margin)]
+    body = body.reshape(-1, 3).astype(np.float32)
+    if body.size == 0:
+        return plate.copy()
+
+    luminance = body.sum(axis=1)
+    paper = body[luminance >= np.percentile(luminance, 60)]
+    white = np.median(paper, axis=0)
+    gains = np.clip(
+        white.mean() / np.maximum(white, 1.0), *WHITE_BALANCE_GAIN_LIMITS
     )
-    color_scores = {color: 0.0 for color in _PLATE_COLOR_TYPES}
-
-    def largest_region_ratio(mask: np.ndarray) -> float:
-        """Ignore isolated colored text/noise and measure the largest solid region."""
-        count, _, stats, _ = cv2.connectedComponentsWithStats(
-            mask.astype(np.uint8), connectivity=8
-        )
-        if count <= 1:
-            return 0.0
-        largest_area = int(stats[1:, cv2.CC_STAT_AREA].max())
-        return largest_area / mask.size
-
-    for band in bands:
-        hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
-        hue, saturation, value = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        chromatic = (saturation >= 45) & (value >= 40)
-        masks = {
-            "red": chromatic & ((hue <= 5) | (hue >= 170)),
-            "brown": chromatic & (hue > 5) & (hue < 22) & (value < 150),
-            "orange": chromatic & (hue > 5) & (hue < 22) & (value >= 150),
-            "yellow": chromatic & (hue >= 22) & (hue < 38),
-            "green": chromatic & (hue >= 38) & (hue < 90),
-            "light_blue": chromatic & (hue >= 90) & (hue <= 135) & (value >= 150),
-            "dark_blue": chromatic & (hue >= 90) & (hue <= 135) & (value < 150),
-            "grey": (saturation < 45) & (value >= 55) & (value <= 200),
-        }
-        for color, mask in masks.items():
-            color_scores[color] = max(
-                color_scores[color], largest_region_ratio(mask)
-            )
-
-    # Grey is deliberately excluded from the first decision. Shadowed white
-    # registration areas have low saturation and can cover more pixels than a
-    # thin colored header, but a genuine connected chromatic band must win.
-    chromatic_scores = {
-        color: score for color, score in color_scores.items() if color != "grey"
-    }
-    ranked_chromatic = sorted(
-        chromatic_scores.items(), key=lambda item: item[1], reverse=True
+    scale = np.clip(
+        WHITE_TARGET_VALUE / max(float((white * gains).mean()), 1.0),
+        *WHITE_SCALE_LIMITS,
     )
-    best_color, best_ratio = ranked_chromatic[0]
-    second_ratio = ranked_chromatic[1][1]
+    balanced = plate.astype(np.float32) * gains * scale
+    return np.clip(balanced, 0, 255).astype(np.uint8)
 
-    if best_ratio < MIN_PLATE_COLOR_RATIO:
-        best_color = "grey"
-        best_ratio = color_scores["grey"]
-        second_ratio = 0.0
 
-    if best_ratio < MIN_PLATE_COLOR_RATIO:
-        return {"plate_color": "unknown", "plate_type": "غير معروف", "plate_type_confidence": 0.0}
+def _longest_run(flags: np.ndarray) -> tuple[int, int] | None:
+    """Return (start, end) of the longest run of True values, or None."""
+    best = None
+    start = None
+    for index, flag in enumerate(list(flags) + [False]):
+        if flag and start is None:
+            start = index
+        elif not flag and start is not None:
+            if best is None or index - start > best[1] - best[0]:
+                best = (start, index)
+            start = None
+    return best
 
-    evidence = min(1.0, best_ratio / 0.45)
-    separation = max(0.0, (best_ratio - second_ratio) / max(best_ratio, 1e-6))
-    confidence = evidence * 0.7 + separation * 0.3
+
+def _hue_family(hue: np.ndarray) -> np.ndarray:
+    """Map OpenCV hues (0-179) to header colour families.
+
+    Measured on real headers: red 178-1, orange (أجرة) 5-14, customs yellow
+    (جمرك, an amber yellow) 17-24, green 71-75, blue 98-116.
+    """
+    families = np.full(hue.shape, "", dtype=object)
+    families[(hue <= 4) | (hue >= 168)] = "red"
+    families[(hue >= 5) & (hue <= 15)] = "orange"
+    families[(hue >= 16) & (hue <= 37)] = "yellow"
+    families[(hue >= 38) & (hue <= 89)] = "green"
+    families[(hue >= 90) & (hue <= 135)] = "blue"
+    return families
+
+
+def _unknown_plate_type(confidence: float = 0.0) -> dict[str, Any]:
     return {
-        "plate_color": best_color,
-        "plate_type": _PLATE_COLOR_TYPES[best_color],
+        "plate_color": "unknown",
+        "plate_type": _UNKNOWN_PLATE_TYPE,
         "plate_type_confidence": round(confidence, 3),
     }
+
+
+def _classify_upright_header(plate: np.ndarray) -> dict[str, Any]:
+    """Classify the header of an upright plate (header at the top)."""
+    height, width = plate.shape[:2]
+    if height < 4 or width < 4:
+        return _unknown_plate_type()
+
+    balanced = _white_balance(plate)
+    hsv = cv2.cvtColor(balanced, cv2.COLOR_BGR2HSV)
+    margin = width // 10
+    centre = hsv[:, margin : max(margin + 1, width - margin)]
+    search = max(1, round(height * HEADER_SEARCH_RATIO))
+    min_band = max(2, height * MIN_HEADER_BAND_RATIO)
+
+    coloured = (centre[..., 1] >= HEADER_MIN_SATURATION) & (
+        centre[..., 2] >= HEADER_MIN_VALUE
+    )
+    band = _longest_run(coloured[:search].mean(axis=1) >= HEADER_ROW_MIN_COLOURED)
+
+    if band is None or band[1] - band[0] < min_band:
+        return _classify_grey_header(centre[:search], height)
+
+    header = centre[band[0] : band[1]]
+    pixels = header[coloured[band[0] : band[1]]]
+    families = _hue_family(pixels[:, 0])
+    labelled = families[families != ""]
+    if labelled.size == 0:
+        return _unknown_plate_type()
+
+    names, counts = np.unique(labelled, return_counts=True)
+    family = str(names[np.argmax(counts)])
+    purity = float(counts.max()) / len(pixels)
+    family_pixels = pixels[families == family]
+    value = float(np.percentile(family_pixels[:, 2], 75))
+    saturation = float(np.median(family_pixels[:, 1]))
+
+    margin_score = 1.0
+    color = family
+    if family == "blue":
+        boundary = (
+            DARK_BLUE_SOFT_MAX_VALUE
+            if saturation < DARK_BLUE_SOFT_MAX_SATURATION
+            else DARK_BLUE_MAX_VALUE
+        )
+        color = "dark_blue" if value < boundary else "light_blue"
+        margin_score = min(1.0, abs(value - boundary) / 40)
+    elif family in ("orange", "yellow"):
+        if saturation < BROWN_MAX_SATURATION:
+            color = "brown"
+        margin_score = min(1.0, abs(saturation - BROWN_MAX_SATURATION) / 40)
+
+    confidence = purity * 0.6 + margin_score * 0.4
+    if confidence < MIN_PLATE_TYPE_CONFIDENCE:
+        return _unknown_plate_type(confidence)
+    return {
+        "plate_color": color,
+        "plate_type": _PLATE_COLOR_TYPES[color],
+        "plate_type_confidence": round(confidence, 3),
+    }
+
+
+def _classify_grey_header(top_hsv: np.ndarray, height: int) -> dict[str, Any]:
+    """Detect a grey (bus) header: a dull band clearly darker than the white."""
+    row_value = np.median(top_hsv[..., 2], axis=1) / WHITE_TARGET_VALUE
+    row_saturation = np.median(top_hsv[..., 1], axis=1)
+    low, high = GREY_VALUE_RATIO_RANGE
+    grey_rows = (
+        (row_saturation < GREY_MAX_SATURATION)
+        & (row_value >= low)
+        & (row_value <= high)
+    )
+    band = _longest_run(grey_rows)
+    if band is None or band[1] - band[0] < max(2, height * GREY_MIN_BAND_RATIO):
+        return _unknown_plate_type()
+
+    confidence = min(1.0, (band[1] - band[0]) / (height * 0.25)) * 0.8
+    if confidence < MIN_PLATE_TYPE_CONFIDENCE:
+        return _unknown_plate_type(confidence)
+    return {
+        "plate_color": "grey",
+        "plate_type": _PLATE_COLOR_TYPES["grey"],
+        "plate_type_confidence": round(confidence, 3),
+    }
+
+
+def _orient_plate(plate: np.ndarray, orientation: str) -> np.ndarray:
+    """Rotate a plate image the same way OCR found it readable."""
+    last = orientation.split("+")[-1]
+    if last == "counterclockwise":
+        return cv2.rotate(plate, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if last == "clockwise":
+        return cv2.rotate(plate, cv2.ROTATE_90_CLOCKWISE)
+    if last == "upside_down":
+        return cv2.rotate(plate, cv2.ROTATE_180)
+    return plate
+
+
+def _classify_plate_header(plate: np.ndarray) -> dict[str, Any]:
+    """Classify the plate type from the header band of an upright plate."""
+    return _classify_upright_header(plate)
+
+
+def _classify_plate_type(
+    plate: np.ndarray,
+    ocr_result: dict[str, Any],
+) -> dict[str, Any]:
+    """Classify the plate type, turning the plate the way OCR read it.
+
+    If no header is found that way, the plate is checked upright, as it is in
+    almost every photo. OCR's orientation can be wrong on formats it reads
+    poorly: a diplomatic plate (digits only) was "read" upside down as
+    garbage that happened to look like a valid plate. Searching every side is
+    avoided: it picks up car paint, sky or background as a "header".
+    """
+    orientation = ocr_result.get("ocr_orientation") or "original"
+    orientations = list(dict.fromkeys([orientation, "original"]))
+
+    result = _unknown_plate_type()
+    for candidate in orientations:
+        result = _classify_plate_header(_orient_plate(plate, candidate))
+        if result["plate_color"] != "unknown":
+            return result
+    return result
 
 
 def _is_arabic_letter(character: str) -> bool:
@@ -645,7 +807,8 @@ def _read_text_once(
         boxes = payload.get("rec_boxes", [])
         polygons = payload.get("rec_polys", [])
         for index, text in enumerate(texts):
-            text = _normalize_plate_fragment(text)
+            raw_text = str(text)
+            text = _normalize_plate_fragment(raw_text)
             if not text:
                 continue
 
@@ -670,8 +833,16 @@ def _read_text_once(
                     "score": score,
                     "bounds": (x1, y1, x2, y2),
                     "polygon": polygon,
+                    "latin_only": _is_latin_only(raw_text),
+                    "arabic_digits": bool(_ARABIC_INDIC_DIGIT_RE.search(raw_text)),
                 }
             )
+
+    # Newer plates repeat the registration in a small Latin row underneath
+    # ("6 4 8 / G H A"). Its digits would be counted twice, so when the plate's
+    # own Arabic digits were read, drop text pieces written only in Latin.
+    if any(item["arabic_digits"] for item in raw_fragments):
+        raw_fragments = [item for item in raw_fragments if not item["latin_only"]]
 
     if not raw_fragments:
         return {
@@ -1042,10 +1213,11 @@ def detect(image_bytes: bytes) -> dict[str, Any]:
             except Exception:
                 logger.exception("OCR failed for detected plate %d", box_number)
                 ocr_result = {"text": "", "ocr_confidence": 0.0}
-            plate_type_result = _classify_plate_header(
+            plate_type_result = _classify_plate_type(
                 _straightened_plate(
                     padded_crop, plate_box, ocr_result.get("tilt_angle", 0.0)
-                )
+                ),
+                ocr_result,
             )
             plate_ocr_time = time.perf_counter() - ocr_start
             total_ocr_time += plate_ocr_time

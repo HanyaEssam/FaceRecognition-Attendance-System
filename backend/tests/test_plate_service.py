@@ -160,11 +160,13 @@ class PlatePostProcessingTests(unittest.TestCase):
         samples = {
             "light_blue": ((255, 170, 50), "ملاكي"),
             "yellow": ((0, 255, 255), "جمرك"),
-            "orange": ((0, 140, 255), "أجرة"),
+            # Real taxi headers measured hue 5-14 (BGR ~ (40, 125, 250)).
+            "orange": ((40, 125, 250), "أجرة"),
             "red": ((0, 0, 255), "نقل"),
             "grey": ((140, 140, 140), "أتوبيس عام"),
             "dark_blue": ((120, 50, 10), "شرطة"),
-            "brown": ((30, 70, 120), "تجارية"),
+            # Real brown headers: a dull tan, hue ~17, saturation 73-100.
+            "brown": (hsv_to_bgr(17, 85, 200), "تجارية"),
             "green": ((0, 180, 0), "هيئة دبلوماسية"),
         }
         for expected_color, (bgr, expected_type) in samples.items():
@@ -184,6 +186,134 @@ class PlatePostProcessingTests(unittest.TestCase):
 
         self.assertEqual(result["plate_color"], "yellow")
         self.assertEqual(result["plate_type"], "جمرك")
+
+
+def hsv_to_bgr(hue, saturation, value):
+    pixel = np.uint8([[[hue, saturation, value]]])
+    return tuple(int(v) for v in cv2.cvtColor(pixel, cv2.COLOR_HSV2BGR)[0, 0])
+
+
+def plate_with_header(header_bgr, body_bgr=(245, 245, 245)):
+    image = np.full((100, 200, 3), body_bgr, dtype=np.uint8)
+    image[:32, :] = header_bgr
+    # Registration characters, so the white area is not one flat colour.
+    for x in range(30, 180, 30):
+        image[50:85, x : x + 8] = (20, 20, 20)
+    return image
+
+
+class PlateTypeTests(unittest.TestCase):
+    def test_orange_street_light_does_not_turn_white_plate_orange(self):
+        # A light-blue plate under a sodium lamp: every colour is multiplied
+        # by the lamp colour, so the white looks orange (as in car2.jpeg).
+        lamp = np.array([0.57, 0.82, 0.98])
+        header = tuple(int(v) for v in np.array([255, 170, 50]) * lamp)
+        body = tuple(int(v) for v in np.array([245, 245, 245]) * lamp)
+
+        result = plate_service._classify_plate_header(plate_with_header(header, body))
+
+        self.assertEqual(result["plate_color"], "light_blue")
+        self.assertEqual(result["plate_type"], "ملاكي")
+
+    def test_dull_medium_blue_header_is_police(self):
+        # Police headers measured: brightness ~150, saturation ~130-150.
+        result = plate_service._classify_plate_header(
+            plate_with_header(hsv_to_bgr(105, 135, 150))
+        )
+        self.assertEqual(result["plate_color"], "dark_blue")
+        self.assertEqual(result["plate_type"], "شرطة")
+
+    def test_dark_but_strongly_coloured_header_is_private_at_night(self):
+        # Night-time private headers: dark (~140) but very saturated (~200+).
+        result = plate_service._classify_plate_header(
+            plate_with_header(hsv_to_bgr(110, 230, 140))
+        )
+        self.assertEqual(result["plate_color"], "light_blue")
+
+    def test_plate_without_coloured_header_is_unknown(self):
+        result = plate_service._classify_plate_header(
+            plate_with_header((245, 245, 245))
+        )
+        self.assertEqual(result["plate_color"], "unknown")
+        self.assertEqual(result["plate_type"], "غير معروف")
+
+    def test_bottom_coloured_area_is_ignored_when_orientation_is_known(self):
+        # A white plate on an orange car: the colour below the plate must not
+        # be taken for the header (the old four-side search did exactly that).
+        image = plate_with_header((60, 150, 240))
+        image[:32, :] = (235, 235, 235)
+        image[88:, :] = (0, 140, 255)
+        self.assertEqual(
+            plate_service._classify_plate_header(image)["plate_color"], "unknown"
+        )
+
+    def test_amber_customs_yellow_is_not_orange(self):
+        # Real customs headers measured hue 17-24; taxi orange 5-14.
+        yellow = plate_service._classify_plate_header(
+            plate_with_header(hsv_to_bgr(21, 210, 245))
+        )
+        orange = plate_service._classify_plate_header(
+            plate_with_header(hsv_to_bgr(10, 170, 245))
+        )
+        self.assertEqual(yellow["plate_type"], "جمرك")
+        self.assertEqual(orange["plate_type"], "أجرة")
+
+    def test_dull_tan_header_is_brown_not_yellow(self):
+        # Same hue as customs yellow, but far less colourful.
+        brown = plate_service._classify_plate_header(
+            plate_with_header(hsv_to_bgr(17, 90, 210))
+        )
+        self.assertEqual(brown["plate_type"], "تجارية")
+
+    def test_latin_transliteration_row_is_not_counted(self):
+        image = np.full((200, 360, 3), 245, dtype=np.uint8)
+        payload = {
+            "rec_texts": ["٦٤٨", "أ ه ج", "6 4 8", "GHA"],
+            "rec_scores": [0.93, 0.77, 0.82, 0.96],
+            "rec_boxes": [
+                [20, 40, 170, 120], [190, 40, 340, 120],
+                [40, 120, 150, 150], [210, 120, 320, 150],
+            ],
+        }
+        original_predict = plate_service.predict_with_ocr
+        try:
+            plate_service.predict_with_ocr = lambda crop: [payload]
+            result = plate_service._read_text_once(image)
+        finally:
+            plate_service.predict_with_ocr = original_predict
+
+        self.assertEqual(result["text"].replace(" ", ""), "أهج648")
+
+    def test_wrong_ocr_orientation_falls_back_to_upright(self):
+        # A real diplomatic plate (digits only) was "read" upside down as
+        # garbage that looked valid; that guess must not hide the header.
+        plate = plate_with_header(hsv_to_bgr(74, 195, 200))
+        result = plate_service._classify_plate_type(
+            plate, {"text": "أ51ذ13", "ocr_orientation": "upside_down"}
+        )
+        self.assertEqual(result["plate_type"], "هيئة دبلوماسية")
+
+    def test_trusted_ocr_orientation_is_used(self):
+        # A side-mounted plate OCR read after turning it clockwise.
+        upright = plate_with_header((0, 0, 255))
+        sideways = cv2.rotate(upright, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        result = plate_service._classify_plate_type(
+            sideways, {"text": "عبع 4871", "ocr_orientation": "clockwise"}
+        )
+        self.assertEqual(result["plate_color"], "red")
+
+    def test_plate_is_turned_the_way_ocr_read_it(self):
+        image = np.zeros((10, 20, 3), dtype=np.uint8)
+        image[0, 0] = 255
+        ccw = plate_service._orient_plate(image, "deskewed+counterclockwise")
+        cw = plate_service._orient_plate(image, "clockwise")
+        flipped = plate_service._orient_plate(image, "upside_down")
+
+        self.assertEqual(ccw.shape[:2], (20, 10))
+        self.assertEqual(ccw[19, 0, 0], 255)
+        self.assertEqual(cw[0, 9, 0], 255)
+        self.assertEqual(flipped[9, 19, 0], 255)
+        self.assertIs(plate_service._orient_plate(image, "deskewed"), image)
 
 
 def rotated_rect(center, width, height, angle):
