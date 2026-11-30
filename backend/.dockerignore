@@ -1,0 +1,16 @@
+# Keep secrets, local environments and dev-only files out of the image.
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.log
+tests/
+.pytest_cache/
+Dockerfile
+.dockerignore
+.gcloudignore
+# Runs on-site at the gate, not in the cloud.
+camera_worker.py

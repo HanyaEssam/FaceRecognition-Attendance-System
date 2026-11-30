@@ -1,0 +1,12 @@
+# Files NOT uploaded to Cloud Build by `gcloud builds submit backend`.
+# Without this file the local venv (GBs) and .env (secrets) would be uploaded.
+.gcloudignore
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.log
+.pytest_cache/

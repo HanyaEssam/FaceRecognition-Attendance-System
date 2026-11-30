@@ -109,6 +109,10 @@ The browser pages use the computer's webcam through `getUserMedia`, so the
 browser asks for camera permission on the Check In/Out, Kiosk and Add
 Employee pages. Camera access needs `https://` or `localhost`.
 
+## Deployment
+
+The backend deploys to Google Cloud Run — see [deploy/README.md](deploy/README.md).
+
 ## What's implemented
 
 - **Dashboard** — live presence (inside / outside / not arrived / checked out), active employees, attended and absent today (absent = scheduled today and not arrived), visitors today and all-time, on-time/late %, most-attending employees by days attended and by work hours, attended days by department
