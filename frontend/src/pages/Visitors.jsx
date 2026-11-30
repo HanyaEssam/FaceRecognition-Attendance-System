@@ -21,14 +21,13 @@ import {
   updateVisitorIdentity,
 } from "../api";
 import { formatDurationMinutes, formatDurationSeconds } from "../utils/duration";
+import { localDateString } from "../utils/dates";
 
 const EMPTY_IDENTITY = {
   full_name: "",
   national_id: "",
   address: "",
 };
-
-const TODAY = new Date().toISOString().slice(0, 10);
 
 const normalizeNationalId = (value) => {
   const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
@@ -74,27 +73,39 @@ function Visitors() {
   const [savingIdentity, setSavingIdentity] = useState(false);
   const [modalError, setModalError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-  const [startDate, setStartDate] = useState(
-    TODAY
-  );
-  const [endDate, setEndDate] = useState(
-    TODAY
-  );
+  // Computed on mount (local date), not once at module load: a tab left
+  // open overnight must not keep yesterday's date.
+  const [startDate, setStartDate] = useState(localDateString);
+  const [endDate, setEndDate] = useState(localDateString);
+  const [loadError, setLoadError] = useState("");
+
+  const fetchVisitors = (params = {}) => {
+    setLoadError("");
+    return getVisitors(params)
+      .then(setData)
+      .catch((error) => {
+        setLoadError(
+          error.response?.data?.detail || error.message || "Could not load visitors."
+        );
+      });
+  };
 
   const load = () =>
-    getVisitors({
+    fetchVisitors({
       start_date: startDate || undefined,
       end_date: endDate || undefined,
-    }).then(setData);
+    });
 
   const clearFilters = () => {
     setStartDate("");
     setEndDate("");
-    getVisitors().then(setData);
+    fetchVisitors();
   };
 
   useEffect(() => {
-    getVisitors({ start_date: TODAY, end_date: TODAY }).then(setData);
+    const today = localDateString();
+    fetchVisitors({ start_date: today, end_date: today });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
   const handleViewPhoto = async (visitorId) => {
@@ -255,7 +266,18 @@ function Visitors() {
     identity.national_id
   );
 
-  if (!data) return <p>Loading…</p>;
+  if (!data) {
+    return loadError ? (
+      <div className="alert alert-danger">
+        <AlertTriangle size={16} /> Could not load visitors: {loadError}{" "}
+        <button className="btn-secondary" type="button" onClick={load}>
+          Retry
+        </button>
+      </div>
+    ) : (
+      <p>Loading…</p>
+    );
+  }
 
   return (
     <div>
@@ -321,6 +343,12 @@ function Visitors() {
           </a>
         </div>
       </div>
+
+      {loadError && (
+        <div className="alert alert-danger" role="alert">
+          <AlertTriangle size={16} /> Could not load visitors: {loadError}
+        </div>
+      )}
 
       <div className="stat-grid">
         <div className="stat-card tone-info">

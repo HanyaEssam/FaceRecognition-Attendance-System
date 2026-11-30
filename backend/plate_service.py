@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from ocr_service import get_result_payload, ocr as shared_ocr, predict_with_ocr
+from text_utils import normalize_digits
 
 
 logger = logging.getLogger(__name__)
@@ -50,11 +51,6 @@ _PLATE_COLOR_TYPES = {
     "brown": "تجارية",
     "green": "هيئة دبلوماسية",
 }
-_ARABIC_DIGIT_TRANSLATION = str.maketrans(
-    "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
-    "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9",
-    "01234567890123456789",
-)
 # Class names in the character-reader training dataset are transliterated.
 # Keeping this conversion here makes the rest of the plate pipeline use the
 # same Arabic characters regardless of whether the reader or OCR produced it.
@@ -86,42 +82,41 @@ def initialize() -> bool:
         if _initialized:
             return _detector is not None
 
-        print("========== LICENSE PLATE SERVICE ==========", flush=True)
-        print(f"Plate model path: {PLATE_MODEL_PATH}", flush=True)
-        print(f"Plate model exists: {PLATE_MODEL_PATH.exists()}", flush=True)
-        print(f"Character reader path: {PLATE_CHARACTER_READER_MODEL_PATH}", flush=True)
-        print(
-            f"Character reader exists: {PLATE_CHARACTER_READER_MODEL_PATH.exists()}",
-            flush=True,
+        logger.info("========== LICENSE PLATE SERVICE ==========")
+        logger.info(f"Plate model path: {PLATE_MODEL_PATH}")
+        logger.info(f"Plate model exists: {PLATE_MODEL_PATH.exists()}")
+        logger.info(f"Character reader path: {PLATE_CHARACTER_READER_MODEL_PATH}")
+        logger.info(
+            f"Character reader exists: {PLATE_CHARACTER_READER_MODEL_PATH.exists()}"
         )
 
         try:
             if not PLATE_MODEL_PATH.exists():
                 _startup_error = "License plate detection model is not available."
-                print(f"WARNING: {_startup_error}", flush=True)
+                logger.warning(f"{_startup_error}")
                 return False
 
-            print("Loading YOLO...", flush=True)
+            logger.info("Loading YOLO...")
             from ultralytics import YOLO
 
             _detector = YOLO(str(PLATE_MODEL_PATH))
-            print("YOLO ready", flush=True)
+            logger.info("YOLO ready")
 
             # The character reader is optional so deployments that have only
             # the detector keep working with the established OCR fallback.
             if PLATE_CHARACTER_READER_MODEL_PATH.exists():
-                print("Loading plate character reader...", flush=True)
+                logger.info("Loading plate character reader...")
                 _character_reader = YOLO(str(PLATE_CHARACTER_READER_MODEL_PATH))
-                print("Plate character reader ready", flush=True)
+                logger.info("Plate character reader ready")
             else:
-                print("WARNING: character reader unavailable; using PaddleOCR", flush=True)
+                logger.warning("character reader unavailable; using PaddleOCR")
 
             # ocr_service owns the one process-wide Arabic PaddleOCR instance.
             # Plate and national-ID requests share that predictor and its lock.
-            print("Reusing process-wide PaddleOCR...", flush=True)
+            logger.info("Reusing process-wide PaddleOCR...")
             if shared_ocr is None:
                 raise RuntimeError("PaddleOCR is not available.")
-            print("PaddleOCR ready", flush=True)
+            logger.info("PaddleOCR ready")
             _startup_error = None
             return True
         except Exception as error:
@@ -132,7 +127,7 @@ def initialize() -> bool:
             return False
         finally:
             _initialized = True
-            print("===========================================", flush=True)
+            logger.info("===========================================")
 
 
 def status() -> dict[str, Any]:
@@ -150,7 +145,7 @@ def status() -> dict[str, Any]:
 
 def _normalize_plate_fragment(text: str) -> str:
     """Keep Arabic plate letters and normalize Arabic/Persian digits."""
-    normalized = str(text).translate(_ARABIC_DIGIT_TRANSLATION)
+    normalized = normalize_digits(text)
     return "".join(_PLATE_CHARACTER_RE.findall(normalized))
 
 
@@ -416,6 +411,43 @@ def _separate_plate_groups(text: str) -> str:
     return " ".join(parts)
 
 
+def _vehicle_type_from_fragments(fragments: list[dict[str, Any]]) -> str:
+    """Letters and digits on the same row -> car; on separate rows -> motorcycle."""
+    lines = _group_fragments_into_lines(fragments)
+    letter_lines = {
+        index for index, line in enumerate(lines)
+        if any(_ARABIC_LETTER_RE.search(item["text"]) for item in line)
+    }
+    digit_lines = {
+        index for index, line in enumerate(lines)
+        if any(_DIGIT_RE.search(item["text"]) for item in line)
+    }
+    if not letter_lines or not digit_lines:
+        return "unknown"
+    if letter_lines & digit_lines:
+        return "car"
+    return "motorcycle"
+
+
+def _reading_quality(text: str, confidence: float, count_spaces: bool = False) -> float:
+    """
+    Score used to pick the best reading across orientations and readers.
+
+    count_spaces keeps the character reader's original length term, which
+    counted the letter/digit group separator.
+    """
+    compact = text.replace(" ", "")
+    has_letters = bool(_ARABIC_LETTER_RE.search(compact))
+    has_digits = bool(_DIGIT_RE.search(compact))
+    length = len(text) if count_spaces else len(compact)
+    return (
+        confidence * 0.65
+        + min(length, 7) / 7 * 0.15
+        + (0.15 if has_letters and has_digits else 0.0)
+        + (0.25 if _has_valid_plate_counts(compact) else 0.0)
+    )
+
+
 def _read_characters_once(crop: np.ndarray) -> dict[str, Any] | None:
     """Read a plate with the dedicated character detector.
 
@@ -496,38 +528,14 @@ def _read_characters_once(crop: np.ndarray) -> dict[str, Any] | None:
     if len(text) < 2:
         return None
 
-    selected_lines = _group_fragments_into_lines(selected["fragments"])
-    letter_lines = {
-        index for index, line in enumerate(selected_lines)
-        if any(_ARABIC_LETTER_RE.search(item["text"]) for item in line)
-    }
-    digit_lines = {
-        index for index, line in enumerate(selected_lines)
-        if any(_DIGIT_RE.search(item["text"]) for item in line)
-    }
-    if not letter_lines or not digit_lines:
-        vehicle_type = "unknown"
-    elif letter_lines & digit_lines:
-        vehicle_type = "car"
-    else:
-        vehicle_type = "motorcycle"
     confidence = selected["confidence"]
-    has_letters = bool(_ARABIC_LETTER_RE.search(text))
-    has_digits = bool(_DIGIT_RE.search(text))
-    is_valid = _has_valid_plate_counts(text)
-    quality_score = (
-        confidence * 0.65
-        + min(len(text), 7) / 7 * 0.15
-        + (0.15 if has_letters and has_digits else 0.0)
-        + (0.25 if is_valid else 0.0)
-    )
     return {
         "text": text,
         "ocr_confidence": round(confidence, 3),
-        "quality_score": quality_score,
-        "vehicle_type": vehicle_type,
+        "quality_score": _reading_quality(text, confidence, count_spaces=True),
+        "vehicle_type": _vehicle_type_from_fragments(selected["fragments"]),
         "reading_source": "character_reader",
-        "reader_valid_plate_shape": is_valid,
+        "reader_valid_plate_shape": _has_valid_plate_counts(text),
     }
 
 
@@ -625,43 +633,12 @@ def _read_text_once(crop: np.ndarray) -> dict[str, Any]:
 
     selected = max(line_candidates, key=lambda candidate: candidate["quality"])
     text = _remove_false_separator_one(selected["text"])
-    fragments = selected["fragments"]
-    compact_text = text.replace(" ", "")
-    character_count = len(compact_text)
-    weighted_confidence = selected["confidence"]
-    has_letters = bool(_ARABIC_LETTER_RE.search(compact_text))
-    has_digits = bool(_DIGIT_RE.search(compact_text))
-    structure_bonus = 0.15 if has_letters and has_digits else 0.0
-    valid_shape_bonus = 0.25 if _has_valid_plate_counts(compact_text) else 0.0
-    length_score = min(character_count, 7) / 7
-    quality_score = (
-        weighted_confidence * 0.65
-        + length_score * 0.15
-        + structure_bonus
-        + valid_shape_bonus
-    )
-
-    selected_lines = _group_fragments_into_lines(fragments)
-    letter_lines = {
-        index for index, line in enumerate(selected_lines)
-        if any(_ARABIC_LETTER_RE.search(item["text"]) for item in line)
-    }
-    digit_lines = {
-        index for index, line in enumerate(selected_lines)
-        if any(_DIGIT_RE.search(item["text"]) for item in line)
-    }
-    if not letter_lines or not digit_lines:
-        vehicle_type = "unknown"
-    elif letter_lines & digit_lines:
-        vehicle_type = "car"
-    else:
-        vehicle_type = "motorcycle"
-
+    confidence = selected["confidence"]
     return {
         "text": text,
-        "ocr_confidence": round(weighted_confidence, 3),
-        "quality_score": quality_score,
-        "vehicle_type": vehicle_type,
+        "ocr_confidence": round(confidence, 3),
+        "quality_score": _reading_quality(text, confidence),
+        "vehicle_type": _vehicle_type_from_fragments(selected["fragments"]),
         "reading_source": "ocr",
     }
 
@@ -859,4 +836,4 @@ def detect(image_bytes: bytes) -> dict[str, Any]:
             f"Total processing: {time.perf_counter() - total_start:.2f} sec"
         )
         timing_lines.append("=====================================")
-        print("\n".join(timing_lines), flush=True)
+        logger.info("\n".join(timing_lines))

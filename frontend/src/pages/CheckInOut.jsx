@@ -1,21 +1,24 @@
 import { useRef, useState } from "react";
+import { useOutletContext } from "react-router-dom";
 import WebcamCapture from "../components/WebcamCapture";
 import { checkIn } from "../api";
+import { describeScanResult } from "../utils/scanResults";
 
 function CheckInOut() {
+  // The camera bar in Layout picks the gate, and with it check in vs out.
+  const { selectedCamera } = useOutletContext();
   const camRef = useRef(null);
   const fileInputRef = useRef(null);
-  const [action, setAction] = useState("check_in");
   const [response, setResponse] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [showDebug, setShowDebug] = useState(false);
+
+  const action = selectedCamera.direction === "out" ? "check_out" : "check_in";
 
   const submitImage = async (image) => {
     setBusy(true);
     setResponse(null);
     try {
-      const camera = action === "check_in" ? "main gate in" : "main gate out";
-      const data = await checkIn({ image, action, camera });
+      const data = await checkIn({ image, action, camera: selectedCamera.name });
       setResponse(data);
     } catch (err) {
       setResponse({ faces_detected: 0, results: [
@@ -26,7 +29,7 @@ function CheckInOut() {
     }
   };
 
-  const handleCapture = async () => {
+  const handleCapture = () => {
     const image = camRef.current?.capture();
     if (!image) return;
     submitImage(image);
@@ -50,38 +53,15 @@ function CheckInOut() {
     e.target.value = ""; // allow re-selecting the same file later
   };
 
-  const alertClass = (r) => {
-    if (r.result === "check_in") return r.status === "on_time" ? "alert-success" : "alert-warning";
-    if (r.result === "check_out") return "alert-success";
-    if (r.result === "visitor_check_in") return "alert-info";
-    if (r.result === "visitor_check_out") return "alert-success";
-    if (r.result === "visitor_already_checked_in") return "alert-info";
-    if (r.result === "visitor_no_session") return "alert-warning";
-    if (r.result === "no_face") return "alert-warning";
-    return "alert-danger";
-  };
-
-  const messageFor = (r) => {
-    if (r.message) return r.message;
-    if (r.result === "check_in") return `${r.employee_name} checked in — ${r.status}`;
-    if (r.result === "check_out") return `${r.employee_name} checked out`;
-    return "Unrecognized result.";
-  };
-
   return (
     <div className="checkin-layout">
       <div>
         <WebcamCapture ref={camRef} />
-        <div className="action-row">
-          <label>
-            <input type="radio" name="action" checked={action === "check_in"}
-                   onChange={() => setAction("check_in")} /> Check In
-          </label>
-          <label>
-            <input type="radio" name="action" checked={action === "check_out"}
-                   onChange={() => setAction("check_out")} /> Check Out
-          </label>
-        </div>
+        <p className="hint">
+          Camera: <strong>{selectedCamera.name}</strong> · Action:{" "}
+          <strong>{action === "check_in" ? "Check In" : "Check Out"}</strong>{" "}
+          (change it in the camera bar above)
+        </p>
         <div className="action-row">
           <button className="btn-primary" onClick={handleCapture} disabled={busy}>
             {busy ? "Processing…" : "Capture & Submit"}
@@ -109,28 +89,15 @@ function CheckInOut() {
             {response.faces_detected > 1 && (
               <p className="hint">{response.faces_detected} people detected in this photo.</p>
             )}
-            {response.results.map((r, i) => (
-              <div key={i} className={`alert ${alertClass(r)}`}>
-                {response.faces_detected > 1 && <strong>Person {i + 1}: </strong>}
-                {messageFor(r)}
-              </div>
-            ))}
-
-            {response.results.some((r) => r.liveness_details) && (
-              <div className="debug-box">
-                <div className="debug-box-header">
-                  <strong>Liveness debug</strong>
-                  <button className="btn-link" onClick={() => setShowDebug((v) => !v)}>
-                    {showDebug ? "hide" : "show"}
-                  </button>
+            {response.results.map((result, i) => {
+              const { text, tone } = describeScanResult(result);
+              return (
+                <div key={i} className={`alert ${tone}`}>
+                  {response.faces_detected > 1 && <strong>Person {i + 1}: </strong>}
+                  {text}
                 </div>
-                {showDebug && response.results.map((r, i) => (
-                  r.liveness_details ? (
-                    <pre key={i}>{JSON.stringify(r.liveness_details, null, 2)}</pre>
-                  ) : null
-                ))}
-              </div>
-            )}
+              );
+            })}
           </>
         )}
       </div>

@@ -18,15 +18,16 @@ from db import init_db, add_employee, get_all_employees
 # Matches that shape so comparisons don't blow up during Check In/Out.
 EMBED_DIM = 128
 
+# Department names match the Add Employee page's list (AddEmployee.jsx).
 MOCK_EMPLOYEES = [
-    {"name": "Sara Ahmed",       "department": "Engineering", "shift_start": "09:00", "shift_end": "17:00"},
-    {"name": "Omar Khaled",      "department": "Engineering", "shift_start": "09:00"},
-    {"name": "Nourhan Fathy",    "department": "HR",          "shift_start": "08:30"},
-    {"name": "Mostafa Hassan",   "department": "Operations",  "shift_start": "07:00"},
-    {"name": "Yasmin Adel",      "department": "Finance",     "shift_start": "09:30"},
-    {"name": "Karim Tarek",      "department": "Operations",  "shift_start": "07:00"},
-    {"name": "Mariam Sami",      "department": "HR",          "shift_start": "08:30"},
-    {"name": "Ahmed Nabil",      "department": "Engineering", "shift_start": "09:00"},
+    {"name": "Sara Ahmed",       "department": "Ai and Software", "shift_start": "09:00", "shift_end": "17:00"},
+    {"name": "Omar Khaled",      "department": "Ai and Software", "shift_start": "09:00", "shift_end": "17:00"},
+    {"name": "Nourhan Fathy",    "department": "Human Resources", "shift_start": "08:30", "shift_end": "16:30"},
+    {"name": "Mostafa Hassan",   "department": "Operations",      "shift_start": "07:00", "shift_end": "15:00"},
+    {"name": "Yasmin Adel",      "department": "Finance",         "shift_start": "09:30", "shift_end": "17:30"},
+    {"name": "Karim Tarek",      "department": "Operations",      "shift_start": "07:00", "shift_end": "15:00"},
+    {"name": "Mariam Sami",      "department": "Human Resources", "shift_start": "08:30", "shift_end": "16:30"},
+    {"name": "Ahmed Nabil",      "department": "Ai and Software", "shift_start": "09:00", "shift_end": "17:00"},
 ]
 
 
@@ -49,6 +50,7 @@ def main():
             emp["department"],
             random_embedding(),
             shift_start=emp["shift_start"],
+            shift_end=emp["shift_end"],
         )
         added += 1
         print(f"Added '{emp['name']}' ({emp['department']}).")

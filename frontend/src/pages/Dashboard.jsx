@@ -163,7 +163,7 @@ function Dashboard() {
       </section>
 
       <div className="stat-grid">
-        <StatCard label="Total employees" value={stats.total_employees} icon={Users} tone="accent" />
+        <StatCard label="Active employees" value={stats.total_employees} icon={Users} tone="accent" />
         <StatCard label="Attended today" value={stats.attended_today} icon={UserCheck} tone="success" />
         <StatCard label="Absent today" value={stats.absent_today} icon={UserX} tone="danger" />
         <StatCard label="Visitors today" value={stats.visitors_today} icon={Contact} tone="teal" />
@@ -177,7 +177,7 @@ function Dashboard() {
 
       <div className="chart-row">
         <div className="chart-card">
-          <h3>Most attending employees</h3>
+          <h3>Most attending employees (days attended)</h3>
           {stats.top_attendees.length === 0 ? <p>No data yet.</p> : (
             <ResponsiveContainer width="100%" height={260}>
               <BarChart data={stats.top_attendees}>
@@ -206,7 +206,7 @@ function Dashboard() {
       </div>
 
       <div className="chart-card" style={{ marginTop: 16 }}>
-        <h3>Attendance by department</h3>
+        <h3>Attended days by department</h3>
         {stats.by_department.length === 0 ? <p>No data yet.</p> : (
           <div className="dept-grid">
             {stats.by_department.map((d) => (

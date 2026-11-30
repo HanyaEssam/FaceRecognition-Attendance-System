@@ -5,10 +5,13 @@ backend/**/__pycache__/
 backend/*.db
 backend/.env
 
-# Model files -- large binaries, download separately per README
-backend/models/*.onnx
-models/*.pt
-!models/plate_detector.pt
+# Model files: the four models in backend/models/ ARE committed on purpose
+# (see README "Models"). Ignore anything else, e.g. training outputs.
+backend/models/*
+!backend/models/face_detection_yunet.onnx
+!backend/models/face_recognition_sface.onnx
+!backend/models/plate_detector.pt
+!backend/models/plate_character_reader.pt
 
 # Node / React
 frontend/node_modules/
