@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
 PLATE_MODEL_PATH = MODELS_DIR / "plate_detector.pt"
-PLATE_CHARACTER_READER_MODEL_PATH = MODELS_DIR / "plate_character_reader.pt"
 MAX_IMAGE_DIMENSION = 1920
 MIN_OCR_HEIGHT = 128
 # Larger enlargements tried, in order, when the default-size reading is weak.
@@ -99,10 +98,6 @@ UPSIDE_DOWN_MARGIN = 0.10
 ZERO_DOT_MAX_SIZE_RATIO = 0.5
 # Blobs smaller than this fraction of the tallest digit are noise, not zeros.
 ZERO_DOT_MIN_SIZE_RATIO = 0.2
-# A character crop is much smaller than the full vehicle image used by the
-# plate detector.  Keep this permissive, then let row ordering and confidence
-# choose the final reading rather than dropping genuine small characters.
-CHARACTER_READER_CONFIDENCE = 0.10
 
 _ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
 _DIGIT_RE = re.compile(r"[0-9]")
@@ -115,8 +110,6 @@ _LATIN_RE = re.compile(r"[A-Za-z0-9]")
 def _is_latin_only(text: str) -> bool:
     """True for OCR text written in Latin letters/digits with no Arabic."""
     return bool(_LATIN_RE.search(text)) and not _ARABIC_SCRIPT_RE.search(text)
-
-
 _PLATE_COLOR_TYPES = {
     "light_blue": "ملاكي",
     "yellow": "جمرك",
@@ -128,29 +121,16 @@ _PLATE_COLOR_TYPES = {
     "green": "هيئة دبلوماسية",
 }
 _UNKNOWN_PLATE_TYPE = "غير معروف"
-# Class names in the character-reader training dataset are transliterated.
-# Keeping this conversion here makes the rest of the plate pipeline use the
-# same Arabic characters regardless of whether the reader or OCR produced it.
-_CHARACTER_LABELS = {
-    "7aa": "ح", "taa": "ط", "thaa": "ث", "thaa2": "ظ", "thaa'": "ظ",
-    "Taa": "ط", "Thaa": "ظ", "ain": "ع", "alif": "ا", "baa": "ب",
-    "daad": "ض", "daal": "د", "faa": "ف", "ghayn": "غ", "haa": "ه",
-    "jeem": "ج", "kaaf": "ك", "khaa": "خ", "laam": "ل", "meem": "م",
-    "noon": "ن", "qaaf": "ق", "raa": "ر", "saad": "ص", "seen": "س",
-    "sheen": "ش", "waw": "و", "yaa": "ي", "zaal": "ذ", "zay": "ز",
-}
 _load_lock = Lock()
 _detector_inference_lock = Lock()
-_character_reader_inference_lock = Lock()
 _detector = None
-_character_reader = None
 _startup_error = None
 _initialized = False
 
 
 def initialize() -> bool:
-    """Load the process-wide plate detector and character reader at startup."""
-    global _detector, _character_reader, _initialized, _startup_error
+    """Load the process-wide YOLO detector during application startup."""
+    global _detector, _initialized, _startup_error
 
     if _initialized:
         return _detector is not None
@@ -162,10 +142,6 @@ def initialize() -> bool:
         logger.info("========== LICENSE PLATE SERVICE ==========")
         logger.info(f"Plate model path: {PLATE_MODEL_PATH}")
         logger.info(f"Plate model exists: {PLATE_MODEL_PATH.exists()}")
-        logger.info(f"Character reader path: {PLATE_CHARACTER_READER_MODEL_PATH}")
-        logger.info(
-            f"Character reader exists: {PLATE_CHARACTER_READER_MODEL_PATH.exists()}"
-        )
 
         try:
             if not PLATE_MODEL_PATH.exists():
@@ -179,15 +155,6 @@ def initialize() -> bool:
             _detector = YOLO(str(PLATE_MODEL_PATH))
             logger.info("YOLO ready")
 
-            # The character reader is optional so deployments that have only
-            # the detector keep working with the established OCR fallback.
-            if PLATE_CHARACTER_READER_MODEL_PATH.exists():
-                logger.info("Loading plate character reader...")
-                _character_reader = YOLO(str(PLATE_CHARACTER_READER_MODEL_PATH))
-                logger.info("Plate character reader ready")
-            else:
-                logger.warning("character reader unavailable; using PaddleOCR")
-
             # ocr_service owns the one process-wide Arabic PaddleOCR instance.
             # Plate and national-ID requests share that predictor and its lock.
             logger.info("Reusing process-wide PaddleOCR...")
@@ -198,7 +165,6 @@ def initialize() -> bool:
             return True
         except Exception as error:
             _detector = None
-            _character_reader = None
             _startup_error = repr(error)
             logger.exception("Could not initialize the license plate service")
             return False
@@ -212,9 +178,6 @@ def status() -> dict[str, Any]:
         "model_found": PLATE_MODEL_PATH.exists(),
         "model_path": str(PLATE_MODEL_PATH),
         "detector_loaded": _detector is not None,
-        "character_reader_found": PLATE_CHARACTER_READER_MODEL_PATH.exists(),
-        "character_reader_path": str(PLATE_CHARACTER_READER_MODEL_PATH),
-        "character_reader_loaded": _character_reader is not None,
         "ocr_loaded": shared_ocr is not None,
         "initialized": _initialized,
     }
@@ -224,14 +187,6 @@ def _normalize_plate_fragment(text: str) -> str:
     """Keep Arabic plate letters and normalize Arabic/Persian digits."""
     normalized = normalize_digits(text)
     return "".join(_PLATE_CHARACTER_RE.findall(normalized))
-
-
-def _character_from_label(label: Any) -> str:
-    """Convert a character-reader class label to an Arabic plate character."""
-    value = str(label).strip()
-    if value in _CHARACTER_LABELS:
-        return _CHARACTER_LABELS[value]
-    return _normalize_plate_fragment(value)
 
 
 def _repair_five_read_as_zero(
@@ -586,12 +541,11 @@ def _is_header_fragment(fragment: dict[str, Any]) -> bool:
 
 def _build_text_candidate(
     fragments: list[dict[str, Any]],
-    separator: str = " ",
 ) -> dict[str, Any] | None:
     if not fragments:
         return None
 
-    text = separator.join(fragment["text"] for fragment in fragments)
+    text = " ".join(fragment["text"] for fragment in fragments)
     compact = text.replace(" ", "")
     letter_count, digit_count = _plate_counts(compact)
     confidence = sum(
@@ -676,170 +630,6 @@ def _group_fragments_into_lines(
         line.sort(key=lambda item: item["center_x"], reverse=True)
 
     return lines
-
-
-def _order_character_line(line: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep Arabic letters RTL while reading consecutive digit boxes LTR."""
-    ordered = []
-    index = 0
-    while index < len(line):
-        end = index
-        is_digit = line[index]["text"].isdigit()
-        while end < len(line) and line[end]["text"].isdigit() == is_digit:
-            end += 1
-        group = line[index:end]
-        ordered.extend(reversed(group) if is_digit else group)
-        index = end
-    return ordered
-
-
-def _separate_plate_groups(text: str) -> str:
-    """Add a visible separator between Arabic-letter and digit groups."""
-    compact = text.replace(" ", "")
-    if not compact:
-        return ""
-
-    parts = []
-    current = [compact[0]]
-    current_is_digit = compact[0].isdigit()
-    for character in compact[1:]:
-        is_digit = character.isdigit()
-        if is_digit != current_is_digit:
-            parts.append("".join(current))
-            current = [character]
-            current_is_digit = is_digit
-        else:
-            current.append(character)
-    parts.append("".join(current))
-    return " ".join(parts)
-
-
-def _vehicle_type_from_fragments(fragments: list[dict[str, Any]]) -> str:
-    """Letters and digits on the same row -> car; on separate rows -> motorcycle."""
-    lines = _group_fragments_into_lines(fragments)
-    letter_lines = {
-        index for index, line in enumerate(lines)
-        if any(_ARABIC_LETTER_RE.search(item["text"]) for item in line)
-    }
-    digit_lines = {
-        index for index, line in enumerate(lines)
-        if any(_DIGIT_RE.search(item["text"]) for item in line)
-    }
-    if not letter_lines or not digit_lines:
-        return "unknown"
-    if letter_lines & digit_lines:
-        return "car"
-    return "motorcycle"
-
-
-def _reading_quality(text: str, confidence: float, count_spaces: bool = False) -> float:
-    """
-    Score used to pick the best reading across orientations and readers.
-
-    count_spaces keeps the character reader's original length term, which
-    counted the letter/digit group separator.
-    """
-    compact = text.replace(" ", "")
-    has_letters = bool(_ARABIC_LETTER_RE.search(compact))
-    has_digits = bool(_DIGIT_RE.search(compact))
-    length = len(text) if count_spaces else len(compact)
-    return (
-        confidence * 0.65
-        + min(length, 7) / 7 * 0.15
-        + (0.15 if has_letters and has_digits else 0.0)
-        + (0.25 if _has_valid_plate_counts(compact) else 0.0)
-    )
-
-
-def _read_characters_once(crop: np.ndarray) -> dict[str, Any] | None:
-    """Read a plate with the dedicated character detector.
-
-    The model emits one bounding box per character.  Its boxes are grouped into
-    visual rows and ordered right-to-left, which is the order used on Egyptian
-    plates.  Returning ``None`` deliberately asks the caller to use OCR as a
-    fallback when the character reader produces no usable characters at all.
-    """
-    if _character_reader is None:
-        return None
-
-    with _character_reader_inference_lock:
-        results = _character_reader(
-            crop, verbose=False, conf=CHARACTER_READER_CONFIDENCE
-        )
-
-    fragments: list[dict[str, Any]] = []
-    for result in results or []:
-        names = getattr(result, "names", None) or _character_reader.names
-        boxes = getattr(result, "boxes", None)
-        if boxes is None:
-            continue
-        for box in boxes:
-            class_index = int(float(box.cls[0]))
-            label = names.get(class_index, "") if isinstance(names, dict) else names[class_index]
-            text = _character_from_label(label)
-            if len(text) != 1:
-                continue
-            x1, y1, x2, y2 = map(float, box.xyxy[0].tolist())
-            fragments.append(
-                {
-                    "text": text,
-                    "score": float(box.conf[0]),
-                    "center_x": (x1 + x2) / 2,
-                    "center_y": (y1 + y2) / 2,
-                    "height": max(1.0, y2 - y1),
-                    "width": max(1.0, x2 - x1),
-                    "colored_ratio": _colored_background_ratio(
-                        crop, (x1, y1, x2, y2)
-                    ),
-                }
-            )
-
-    if not fragments:
-        return None
-
-    lines = [
-        _order_character_line(line)
-        for line in _group_fragments_into_lines(fragments)
-    ]
-    candidates = []
-    registration_fragments = []
-    for line in lines:
-        registration_line = [
-            fragment for fragment in line if not _is_header_fragment(fragment)
-        ]
-        registration_fragments.extend(registration_line)
-        for candidate_fragments in (registration_line, line):
-            candidate = _build_text_candidate(candidate_fragments, separator="")
-            if candidate is not None:
-                candidates.append(candidate)
-
-    combined_candidate = _build_text_candidate(
-        registration_fragments, separator=""
-    )
-    if combined_candidate is not None:
-        candidates.append(combined_candidate)
-    if not candidates:
-        return None
-
-    selected = max(candidates, key=lambda candidate: candidate["quality"])
-    text = _separate_plate_groups(_remove_false_separator_one(selected["text"]))
-    # Do not require a perfect 2--3 letter / 3--4 digit pattern here.  The
-    # reader is intentionally allowed to return a partial plate (for example,
-    # under glare or an occlusion) rather than silently being replaced by OCR.
-    # One isolated box is usually detector noise and is still better handled
-    # by the OCR fallback.
-    if len(text) < 2:
-        return None
-
-    confidence = selected["confidence"]
-    return {
-        "text": text,
-        "ocr_confidence": round(confidence, 3),
-        "quality_score": _reading_quality(text, confidence, count_spaces=True),
-        "vehicle_type": _vehicle_type_from_fragments(selected["fragments"]),
-        "reading_source": "character_reader",
-        "reader_valid_plate_shape": _has_valid_plate_counts(text),
-    }
 
 
 def _as_polygon(value: Any) -> np.ndarray | None:
@@ -1056,7 +846,6 @@ def _read_text_once(
             "ocr_confidence": 0.0,
             "quality_score": 0.0,
             "vehicle_type": "unknown",
-            "reading_source": "ocr",
             "text_angle": 0.0,
         }
 
@@ -1138,13 +927,43 @@ def _read_text_once(
 
     selected = max(line_candidates, key=lambda candidate: candidate["quality"])
     text = _remove_false_separator_one(selected["text"])
-    confidence = selected["confidence"]
+    fragments = selected["fragments"]
+    compact_text = text.replace(" ", "")
+    character_count = len(compact_text)
+    weighted_confidence = selected["confidence"]
+    has_letters = bool(_ARABIC_LETTER_RE.search(compact_text))
+    has_digits = bool(_DIGIT_RE.search(compact_text))
+    structure_bonus = 0.15 if has_letters and has_digits else 0.0
+    valid_shape_bonus = 0.25 if _has_valid_plate_counts(compact_text) else 0.0
+    length_score = min(character_count, 7) / 7
+    quality_score = (
+        weighted_confidence * 0.65
+        + length_score * 0.15
+        + structure_bonus
+        + valid_shape_bonus
+    )
+
+    selected_lines = _group_fragments_into_lines(fragments)
+    letter_lines = {
+        index for index, line in enumerate(selected_lines)
+        if any(_ARABIC_LETTER_RE.search(item["text"]) for item in line)
+    }
+    digit_lines = {
+        index for index, line in enumerate(selected_lines)
+        if any(_DIGIT_RE.search(item["text"]) for item in line)
+    }
+    if not letter_lines or not digit_lines:
+        vehicle_type = "unknown"
+    elif letter_lines & digit_lines:
+        vehicle_type = "car"
+    else:
+        vehicle_type = "motorcycle"
+
     return {
         "text": text,
-        "ocr_confidence": round(confidence, 3),
-        "quality_score": _reading_quality(text, confidence),
-        "vehicle_type": _vehicle_type_from_fragments(selected["fragments"]),
-        "reading_source": "ocr",
+        "ocr_confidence": round(weighted_confidence, 3),
+        "quality_score": quality_score,
+        "vehicle_type": vehicle_type,
         "text_angle": text_angle,
     }
 
@@ -1185,71 +1004,18 @@ def _orientation_candidates(
     return candidates
 
 
-def _read_with_character_reader(plate: np.ndarray) -> dict[str, Any] | None:
-    """Read the plate with the trained character model, before any OCR.
-
-    The reader's result is used as-is, even when partial (glare, occlusion):
-    it was trained on plate characters, so OCR should not silently replace
-    it. Returns None when the reader is unavailable or finds no usable
-    characters in any orientation; the caller then runs the OCR pipeline.
-    """
-    if plate.size == 0:
-        return None
-
-    readings = []
-    for orientation, oriented_plate in _orientation_candidates(plate):
-        try:
-            reading = _read_characters_once(oriented_plate)
-        except Exception:
-            logger.exception("Plate character reader failed; falling back to OCR")
-            reading = None
-        if reading is not None:
-            reading["orientation"] = orientation
-            readings.append(reading)
-
-    if not readings:
-        return None
-
-    best = max(readings, key=lambda reading: reading["quality_score"])
-    vehicle_type = best["vehicle_type"]
-    height, width = plate.shape[:2]
-    if (
-        _is_portrait_like((width, height))
-        and _ARABIC_LETTER_RE.search(best["text"])
-        and _DIGIT_RE.search(best["text"])
-    ):
-        vehicle_type = "motorcycle"
-
-    return {
-        "text": best["text"],
-        "ocr_confidence": best["ocr_confidence"],
-        "ocr_orientation": best["orientation"],
-        "reading_source": "character_reader",
-        "vehicle_type": vehicle_type,
-        "tilt_angle": 0.0,
-    }
-
-
 def _read_text(
     crop: np.ndarray,
     plate_box: tuple[float, float, float, float] | None = None,
 ) -> dict[str, Any]:
-    """Read a plate: trained character reader first, then the OCR pipeline.
+    """OCR a plate in likely orientations and return the strongest reading.
 
     `crop` may be padded around the plate; `plate_box` is the detector box in
-    crop coordinates and defaults to the whole crop. The OCR pipeline tries
-    likely orientations, deskewing and enlargement, and returns the
-    strongest reading.
+    crop coordinates and defaults to the whole crop.
     """
     if plate_box is None:
         plate_box = (0, 0, crop.shape[1], crop.shape[0])
     plate_size = (plate_box[2] - plate_box[0], plate_box[3] - plate_box[1])
-
-    # The reader gets the tight plate (no padding), as it was used before.
-    x1, y1, x2, y2 = (int(round(value)) for value in plate_box)
-    reader_reading = _read_with_character_reader(crop[y1:y2, x1:x2])
-    if reader_reading is not None:
-        return reader_reading
 
     first = _read_text_once(crop)
 
@@ -1347,7 +1113,6 @@ def _read_text(
         "text": best["text"],
         "ocr_confidence": best["ocr_confidence"],
         "ocr_orientation": best["orientation"],
-        "reading_source": "ocr",
         "vehicle_type": vehicle_type,
         "tilt_angle": round(tilt, 1),
     }
@@ -1455,12 +1220,6 @@ def detect(image_bytes: bytes) -> dict[str, Any]:
             timing_lines.append(
                 f"Plate {box_number} OCR: {plate_ocr_time:.2f} sec"
             )
-            reader_name = (
-                "trained plate character model"
-                if ocr_result.get("reading_source") == "character_reader"
-                else "PaddleOCR"
-            )
-            timing_lines.append(f"Plate {box_number} reading source: {reader_name}")
 
             plate = {
                 "bbox": [x1, y1, x2, y2],

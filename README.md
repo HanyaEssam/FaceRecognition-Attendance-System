@@ -51,7 +51,7 @@ All model files live in `backend/models/`:
 | `face_detection_yunet.onnx` | face detection | `python download_models.py` |
 | `face_recognition_sface.onnx` | face recognition | `python download_models.py` |
 | `plate_detector.pt` | license-plate detection | trained YOLO model (in the repo) |
-| `plate_character_reader.pt` | reading plate characters (optional; PaddleOCR is used without it) | trained YOLO model (in the repo) |
+| `plate_character_reader.pt` | not used at the moment: plates are read with PaddleOCR, which tested more accurate on real photos | trained YOLO model (in the repo) |
 
 PaddleOCR downloads its own models on first start.
 
