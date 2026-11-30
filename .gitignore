@@ -4,6 +4,7 @@ backend/__pycache__/
 backend/**/__pycache__/
 backend/*.db
 backend/.env
+backend/tests/plate_samples/
 
 # Model files -- large binaries, download separately per README
 backend/models/*.onnx
